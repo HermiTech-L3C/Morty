@@ -1,158 +1,151 @@
+"""Bring-up for Kestrel or Morty: check the FPGA governor, start services, train, run ROS.
+
+    python main.py --robot kestrel --check-fpga           # RTL vs Python governor, both robots' sizes
+    python main.py --robot kestrel --train 500 --data obs.npy --save weights/kestrel
+    python main.py --robot morty --service morty-motors --micropython control_interface.py --ros
+
+Steps run in this order and only when asked for:
+
+  --check-fpga     build the MGP governor for the robot and the original top_L demo in Icarus
+                   Verilog and check their testbenches (needs iverilog)
+  --service NAME   systemctl start NAME (repeatable)
+  --micropython P  run a MicroPython control-interface script
+  --train N        train the PINN and RL agent for N epochs on observations recorded with
+                   ``python -m sim.run --record obs.npy`` (--data); needs TensorFlow
+  --ros            start the ROS bridge (mother/Software_Firmware/rosnode.py); start tpu.py first
+
+With no step flags it prints the robot's profile.
+"""
+
+from __future__ import annotations
+
+import argparse
 import os
+import shutil
 import subprocess
+import sys
+import tempfile
+from typing import List, Optional
+
 import numpy as np
-import rospy
-from tensorflow.keras import optimizers
-from tpu import BipedalHumanoidPINN, DreamerModel, RLAgent, physics_informed_loss, train, communicate_with_fpga
-from mother.Software_Firmware.rosnode import initialize_ros_node, subscribe_to_ros_topics
 
-def compile_verilog():
-    """
-    Compiles the Verilog module using iverilog and executes the compiled output using vvp.
-    
-    This function runs the iverilog command to compile the uart_comm.v Verilog file and then
-    runs the compiled output using the vvp command. It prints a success message if the
-    compilation and execution are successful. Otherwise, it prints an error message.
-    
-    Raises:
-        subprocess.CalledProcessError: If there is an error during the Verilog compilation
-                                       or execution process.
-    """
+import robots
+from robots.observation import layout_for
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+FPGA = os.path.join(ROOT, "fpga")
+
+
+def describe(profile) -> None:
+    layout = layout_for(profile)
+    print(f"{profile.title}: {profile.summary}")
+    print(f"  actuators: {profile.n_actuators}  observations: {layout.dim}  "
+          f"sensors: {len(profile.sensors)} ({profile.sensor_dim} values)  "
+          f"stand height: {profile.stand_height:.3f} m")
+    for k, v in profile.hardware_notes.items():
+        print(f"  {k}: {v}")
+
+
+def check_fpga(robot: str) -> bool:
+    """Compile and run the governor testbench (against robots.mgp) and the top_L testbench."""
+    if not shutil.which("iverilog"):
+        print("iverilog not found: sudo apt-get install iverilog")
+        return False
+    from tools.mgp_stimulus import expected, packets, read_responses, write_stimulus
+    p = robots.load(robot)
+    ok = True
+    with tempfile.TemporaryDirectory() as tmp:
+        stim, rsp, vvp = (os.path.join(tmp, f) for f in ("stim.hex", "rsp.hex", "tb.vvp"))
+        pk = packets(robot)
+        write_stimulus(stim, pk)
+        src = [os.path.join(FPGA, f) for f in ("uart_rx.v", "uart_tx.v", "governor.v",
+                                               f"governor_{robot}.v", "sim/governor_tb.v")]
+        subprocess.run(["iverilog", "-g2012", f"-DROBOT=governor_{robot}",
+                        f"-DN_JOINTS={p.n_actuators}", "-o", vvp] + src, check=True)
+        subprocess.run(["vvp", "-n", vvp, f"+stim={stim}", f"+out={rsp}"], check=True,
+                       stdout=subprocess.DEVNULL)
+        got, want = read_responses(rsp), expected(robot, pk)
+        match = got == want
+        print(f"governor_{robot}: {len(pk)} packets, RTL {'matches' if match else 'DIFFERS FROM'} "
+              f"the Python model")
+        ok &= match
+
+        top = [os.path.join(FPGA, f) for f in ("uart_rx.v", "uart_tx.v", "uart_comm.v", "cpu.v",
+                                               "fpga.v", "top_L.v", "sim/testbench.v")]
+        subprocess.run(["iverilog", "-g2012", "-o", vvp] + top, check=True)
+        out = subprocess.run(["vvp", "-n", vvp], check=True, capture_output=True, text=True).stdout
+        passed = "PASS" in out
+        print(f"top_L demo: {'PASS' if passed else 'FAIL'}")
+        ok &= passed
+    return ok
+
+
+def start_systemd_service(name: str) -> None:
     try:
-        subprocess.run(['iverilog', '-o', 'uart_comm', 'uart_comm.v'], check=True)
-        subprocess.run(['vvp', 'uart_comm'], check=True)
-        print("Verilog module compiled successfully.")
-    except subprocess.CalledProcessError as e:
-        print(f"Error during Verilog compilation: {e}")
+        subprocess.run(["systemctl", "start", name], check=True)
+        print(f"started {name}")
+    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        print(f"could not start {name}: {e}")
 
-def run_ros_pinn():
-    """
-    Runs the ROS PINN node using rosrun.
-    
-    This function runs the rospinn.py script using the rosrun command. It prints a success
-    message if the ROS node execution is successful. Otherwise, it prints an error message.
-    
-    Raises:
-        subprocess.CalledProcessError: If there is an error during the ROS PINN execution process.
-    """
+
+def run_micropython(path: str) -> None:
     try:
-        subprocess.run(['rosrun', 'rospinn', 'rospinn.py'], check=True, cwd='mother/Software_Firmware')
-        print("ROS PINN node executed successfully.")
-    except subprocess.CalledProcessError as e:
-        print(f"Error during ROS PINN execution: {e}")
+        subprocess.run(["micropython", path], check=True)
+    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        print(f"MicroPython script {path} failed: {e}")
 
-def start_systemd_service(service_name):
-    """
-    Starts a specified systemd service using systemctl.
-    
-    Args:
-        service_name (str): The name of the systemd service to start.
-    
-    This function runs the systemctl start command to start the specified systemd service.
-    It prints a success message if the service is started successfully. Otherwise, it
-    prints an error message.
-    
-    Raises:
-        subprocess.CalledProcessError: If there is an error starting the systemd service.
-    """
-    try:
-        subprocess.run(['systemctl', 'start', service_name], check=True)
-        print(f"Systemd service {service_name} started successfully.")
-    except subprocess.CalledProcessError as e:
-        print(f"Error starting systemd service {service_name}: {e}")
 
-def run_micropython(script_path):
-    """
-    Executes a specified MicroPython script using the micropython command.
-    
-    Args:
-        script_path (str): The path to the MicroPython script to execute.
-    
-    This function runs the specified MicroPython script using the micropython command.
-    It prints a success message if the script is executed successfully. Otherwise, it
-    prints an error message.
-    
-    Raises:
-        subprocess.CalledProcessError: If there is an error executing the MicroPython script.
-    """
-    try:
-        subprocess.run(['micropython', script_path], check=True)
-        print(f"MicroPython script {script_path} executed successfully.")
-    except subprocess.CalledProcessError as e:
-        print(f"Error executing MicroPython script {script_path}: {e}")
+def train(robot: str, epochs: int, data: Optional[str], save: Optional[str]) -> None:
+    import tpu
+    tpu._require_tf()
+    p = robots.load(robot)
+    layout = layout_for(p)
+    if data:
+        x = np.load(data).astype(np.float32)
+        if x.shape[1] != layout.dim:
+            raise SystemExit(f"{data} has {x.shape[1]} features; {p.title} needs {layout.dim}")
+    else:
+        print("no --data: training on random observations (record real ones with sim/run.py --record)")
+        x = np.random.default_rng(0).normal(0, 0.3, (256, layout.dim)).astype(np.float32)
+    pinn, dreamer, agent, opt_p, opt_r = tpu.build_models(p, layout.dim)
+    tpu.train(pinn, agent, opt_p, opt_r, x, num_epochs=epochs)
+    if save:
+        os.makedirs(os.path.dirname(save) or ".", exist_ok=True)
+        for name, mdl in (("pinn", pinn), ("dreamer", dreamer), ("agent", agent)):
+            mdl(x[:1])                                  # make sure every layer is built
+            mdl.save_weights(f"{save}.{name}.weights.h5")
+        print(f"saved weights to {save}.*.weights.h5")
 
-def setup_environment():
-    """
-    Performs the initial setup, including Verilog compilation, systemd service startup,
-    and initializing ROS nodes and topics. Also sets up the environment for the PINN model and FPGA.
-    """
-    # Compile Verilog
-    compile_verilog()
 
-    # Start systemd services
-    systemd_services = ['service1', 'service2']  # Replace with actual service names
-    for service in systemd_services:
-        start_systemd_service(service)
-    
-    # Run ROS PINN script
-    run_ros_pinn()
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--robot", default=robots.DEFAULT_ROBOT, choices=robots.available())
+    ap.add_argument("--check-fpga", action="store_true")
+    ap.add_argument("--service", action="append", default=[])
+    ap.add_argument("--micropython", metavar="SCRIPT")
+    ap.add_argument("--train", type=int, metavar="EPOCHS", default=0)
+    ap.add_argument("--data", help="observations from sim/run.py --record")
+    ap.add_argument("--save", help="weights prefix, e.g. weights/kestrel")
+    ap.add_argument("--ros", action="store_true")
+    a = ap.parse_args(argv)
 
-    # Run MicroPython script
-    micropython_script_path = 'control_interface.py'  # Replace with actual script path
-    run_micropython(micropython_script_path)
+    profile = robots.load(a.robot)
+    describe(profile)
+    ok = True
+    if a.check_fpga:
+        ok = check_fpga(a.robot)
+    for name in a.service:
+        start_systemd_service(name)
+    if a.micropython:
+        run_micropython(a.micropython)
+    if a.train:
+        train(a.robot, a.train, a.data, a.save)
+    if a.ros:
+        sys.argv = [sys.argv[0], f"_robot:={a.robot}"]
+        from mother.Software_Firmware.rosnode import main as ros_main
+        ros_main()
+    return 0 if ok else 1
 
-    # Initialize ROS node and subscribe to topics
-    control_pub = initialize_ros_node()
-    subscribe_to_ros_topics()
-
-def initialize_models_and_optimizers():
-    """
-    Initializes the PINN model, RL agent, and their respective optimizers.
-    
-    Returns:
-        tuple: Initialized models and optimizers (pinn_model, rl_agent, optimizer_pinn, optimizer_rl).
-    """
-    pinn_model = BipedalHumanoidPINN(use_fpga=True)
-    dreamer_model = DreamerModel(input_dim=60, action_dim=60)  # Example Dreamer model initialization
-    rl_agent = RLAgent(input_dim=60, action_dim=60, dreamer_model=dreamer_model)
-    optimizer_pinn = optimizers.Adam(learning_rate=0.001)
-    optimizer_rl = optimizers.Adam(learning_rate=0.001)
-    
-    return pinn_model, rl_agent, optimizer_pinn, optimizer_rl
-
-def orchestrate_dreamer_training(pinn_model, rl_agent, optimizer_pinn, optimizer_rl, inputs, num_epochs=1000):
-    """
-    Trains the PINN and RL agent with the integration of Dreamer model, ensuring that high-level
-    planning from Dreamer is incorporated into the training process.
-
-    Args:
-        pinn_model: The PINN model instance.
-        rl_agent: The RL agent instance.
-        optimizer_pinn: Optimizer for the PINN model.
-        optimizer_rl: Optimizer for the RL agent.
-        inputs: Input data for training.
-        num_epochs (int): Number of epochs for training.
-    """
-    train(pinn_model, rl_agent, optimizer_pinn, optimizer_rl, inputs, num_epochs)
-
-def main():
-    setup_environment()
-
-    # Initialize models and optimizers
-    pinn_model, rl_agent, optimizer_pinn, optimizer_rl = initialize_models_and_optimizers()
-
-    # Replace 'inputs' with actual input data
-    inputs = np.random.rand(100, 60).astype(np.float32)  # Example input data
-
-    # Orchestrate the training process with Dreamer integration
-    orchestrate_dreamer_training(pinn_model, rl_agent, optimizer_pinn, optimizer_rl, inputs, num_epochs=1000)
-
-    # Example usage of communicate_with_fpga (serial init handled internally)
-    sensor_data = np.random.rand(60).astype(np.float32)  # Example sensor data
-    control_signal = communicate_with_fpga(sensor_data)
-
-    # Run ROS node main loop
-    rospy.spin()
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -1,3 +1,4 @@
+`timescale 1ns/1ps
 module fpga_module (
     input wire clk,
     input wire reset,

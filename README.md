@@ -1,312 +1,212 @@
-# Bipedal Humanoid Control System
+# Bipedal Humanoid Control System: Kestrel and Morty
 
 ___
-![img](https://github.com/HermiTech-LLC/Morty/blob/main/Images/Mort.jpg)
+![Kestrel (left) and Morty (right) in their standing pose, rendered from models/](Images/kestrel-and-morty.png)
 ___
+
+HermiTech's biped control stack, for two robots that share one codebase:
+
+- **Kestrel**, the full-size successor (default): 1.67 m, 67.2 kg, 35 torque-controlled actuators
+  (RobStride RS03 / RS04 / RS06), five-finger hands on tendon drives and an air-driven toe on
+  each foot, made from the 3D Builds CAD model and printed in pieces that fit a 220 x 220 x 250 mm bed.
+- **Morty**, the original: 16 body joints and two gripper slides, about 54 kg, run by the
+  i.MX 8M + Zynq mainboard in [`mother/`](mother/readme.md). Morty stays a supported robot, with the
+  same tests, simulator and FPGA governor as Kestrel.
+
+A Physics-Informed Neural Network (PINN), a Dreamer world model and a reinforcement-learning
+agent turn sensor readings into joint torques; ROS carries the sensors and commands, and an FPGA
+torque governor clamps every command before it reaches a motor. Every width in the stack (60
+observations and 18 torques for Morty, 91 and 35 for Kestrel) comes from the robot's model in
+[`models/`](models/README.md), so `--robot kestrel` or `--robot morty` is the only switch.
+
+| | Kestrel | Morty |
+|---|---|---|
+| Actuators | 35 | 18 |
+| Mass (model) | 67.2 kg | 54.2 kg |
+| Observation width | 91 | 60 |
+| Compute | NVIDIA Jetson AGX Thor | NXP i.MX 8M Mini + Xilinx Zynq UltraScale+ + Coral Edge TPU |
+| Hands | five fingers, six tendon drives per forearm | one-axis slide grippers |
+| Standing under shoves (sim) | no falls under Morty's full shoves, 7.3 cm worst margin | no falls, 5.7 cm worst margin |
+
+Every joint, range, torque limit and actuator part is listed in [docs/robots.md](docs/robots.md).
 
 ## Table of Contents
-- [Overview](#overview)
+- [Pipeline](#pipeline)
 - [Directory Structure](#directory-structure)
-- [Dependencies](#dependencies)
 - [Setup](#setup)
-  - [Install Dependencies](#install-dependencies)
-  - [Compile the Verilog Modules](#compile-the-verilog-modules)
-  - [Run the ROS Node](#run-the-ros-node)
-  - [Automate the Process](#automate-the-process)
 - [Usage](#usage)
+  - [Simulate](#simulate)
+  - [Check the FPGA governor](#check-the-fpga-governor)
+  - [Train](#train)
+  - [Run on the robot](#run-on-the-robot)
+- [Tests](#tests)
 - [Detailed Descriptions](#detailed-descriptions)
-  - [`rosnode.py`](#rosnodepy)
-  - [`tpu.py`](#tpupy)
-  - [`uart_comm.v`](#uart_commv)
-  - [`top_L.v`](#top_lv)
-  - [`cpu.v`](#cpuv)
-  - [`fpga.v`](#fpgav)
-  - [`main.py`](#mainpy)
-  - [`mortymb.py`](#mortymbpy)
-- [Appendix](#appendix)
-  - [Power and Ground Connections](#power-and-ground-connections)
-  - [Helper Function](#helper-function)
-  - [Components](#components)
-  - [Connections](#connections)
-  - [Decoupling Capacitors](#decoupling-capacitors)
-  - [GPIO Integration Plans](#gpio-integration-plans)
-- [Conclusion](#conclusion)
+- [Tulpa versions](#tulpa-versions)
+- [Morty's mainboard](#mortys-mainboard)
 
-## Overview
+## Pipeline
 
-This project implements a bipedal humanoid control system using a Physics-Informed Neural Network (PINN) and Reinforcement Learning (RL) for stability and manipulation tasks. The system integrates with ROS for real-time control and utilizes FPGA for hardware acceleration. Central to this system is the **Dreamer algorithm**, which provides high-level planning and decision-making, ensuring optimal performance in complex, dynamic environments.
+```
+sensors ──ROS──► rosnode.py ──observation frame──► tpu.py ──torques──► FPGA governor ──► motors
+ (joints, IMU,    (match joints by name,            (Dreamer goals → CasADi     (clamp, slew limit,
+  foot loads)      build the observation)            or RL actor / PINN)          watchdog; MGP over UART)
+```
+
+1. `rosnode.py` collects joint states (by name), IMU, foot loads and wrist force, and builds the
+   observation vector defined in [`robots/observation.py`](robots/observation.py).
+2. `tpu.py` turns it into normalised controls: Dreamer goals refined by CasADi/IPOPT by default,
+   or the RL actor or PINN directly, then scales them to each actuator's torque limits.
+3. The torques go to the FPGA governor as an MGP packet ([`robots/mgp.py`](robots/mgp.py)); the
+   governor clamps each one to its limit, limits how fast it can change and zeroes everything if
+   commands stop. Without an FPGA the same governor runs in software, bit for bit.
+4. The governed torques go back to ROS on `/control_signals` and `/joint_commands`.
 
 ## Directory Structure
 
-- **`rosnode.py`**: Located in `/mother/Software_Firmware/rosnode.py`. This ROS node script is responsible for subscribing to sensor data topics, processing data, and publishing control signals.
-- **`tpu.py`**: Located in the root directory, this script handles the Physics-Informed Neural Network (PINN), Reinforcement Learning (RL), Dreamer integration, communication with FPGA, and optimization using CasADi.
-- **`uart_comm.v`**: Verilog module for UART communication with FPGA.
-- **`top_L.v`**: Top-level Verilog module integrating all components.
-- **`cpu.v`**: Verilog module for the CPU.
-- **`fpga.v`**: Verilog module for the FPGA.
-- **`main.py`**: Script to compile the Verilog modules, run the ROS node, start systemd services, and execute MicroPython scripts for control interfacing.
-- **`mortymb.py`**: Defines the electronic components and connections for the robotâs motherboard using `skidl`.
-- **`README.md`**: This file.
-
-## Dependencies
-
-- ROS (Robot Operating System)
-- Python 3.x
-- TensorFlow
-- CasADi
-- scikit-learn
-- pyserial
-- iverilog (for Verilog compilation)
-- KiCad (for electronic design)
+| Path | What it is |
+|---|---|
+| `models/kestrel.xml`, `models/morty.xml` | MuJoCo models of both robots (joints, limits, sensors, masses) |
+| `robots/` | Robot profiles read from the models, the observation layout, the MGP protocol and links |
+| `sim/` | MuJoCo simulator with a capture-point standing balance controller for both robots |
+| `tpu.py` | PINN, Dreamer, RL agent, CasADi refinement and the control server |
+| `mother/Software_Firmware/rosnode.py` | ROS bridge between the robot and `tpu.py` |
+| `main.py` | Bring-up: FPGA checks, systemd services, MicroPython, training, ROS |
+| `fpga/` | Verilog: the MGP torque governor, UART, and the original CPU/FPGA/UART demo ([README](fpga/README.md)) |
+| `mother/` | Morty's mainboard: `skidl` netlist, BOM, power budget, OS and boot plans |
+| `tools/` | Generators (FPGA limits, docs tables, renders) and test stimulus |
+| `tests/` | pytest suite: profiles, protocol, ROS bridge, server, simulator, RTL |
+| `docs/robots.md` | Generated tables of both robots |
 
 ## Setup
 
-### Install Dependencies
-
-Ensure all dependencies are installed using the following commands:
 ```sh
-sudo apt-get install ros-humble-desktop-full
-sudo apt-get install iverilog kicad
-pip install tensorflow casadi scikit-learn pyserial
+pip install -r requirements-dev.txt          # numpy, casadi, pyserial, tensorflow, mujoco, pytest
+sudo apt-get install iverilog yosys          # FPGA simulation and synthesis checks
+sudo apt-get install ros-noetic-desktop-full # on the robot: ROS 1 for rosnode.py
 ```
 
-### Compile the Verilog Modules
-
-Compile the Verilog modules using `iverilog` and `vvp`:
-```sh
-iverilog -o uart_comm uart_comm.v
-iverilog -o top_L top_L.v
-iverilog -o cpu cpu.v
-iverilog -o fpga fpga.v
-vvp uart_comm
-vvp top_L
-vvp cpu
-vvp fpga
-```
-
-### Run the ROS Node
-
-Start the ROS node that runs the system:
-```sh
-rosrun bipedal_control rosnode.py
-```
-
-### Automate the Process
-
-Alternatively, use the `main.py` script to compile the Verilog modules and run the ROS node:
-```sh
-python main.py
-```
+Python 3.8 or newer. TensorFlow is only needed for the learning models; the simulator, the
+governor and the tests that don't train run without it.
 
 ## Usage
 
-The system is designed to control a bipedal humanoid robot. It subscribes to ROS topics for sensor data, including joint states and forces, and publishes control signals to actuate the robot's movements. The PINN model, enhanced by the Dreamer algorithm, ensures stability, manipulation capabilities, and high-level planning, while the RL agent optimizes control strategies over time. The Dreamer algorithm is a critical component, offering foresight and strategy to navigate complex scenarios.
+### Simulate
+
+```sh
+python -m sim.run --robot kestrel --strong        # Morty's full shoves; Kestrel also grasps at 9 s
+python -m sim.run --robot morty                   # Morty's shoves
+python -m sim.run --robot morty --hard            # two shoves past the standing controller's limits
+python -m sim.run --robot kestrel --governor      # every torque passes through the MGP governor
+python -m sim.run --robot kestrel --record obs.npy  # save observations for training
+```
+
+The controller is a Python port of the Tulpa controllers in .RAV IDE: joint PD round the standing
+pose (plus gravity compensation on Kestrel), steered by the capture point through the ankles and
+hips. It stands; stepping to catch a larger shove is the next controller.
+
+### Check the FPGA governor
+
+```sh
+python main.py --robot kestrel --check-fpga
+```
+
+Builds the governor sized for the robot in Icarus Verilog, plays command packets into it over
+the UART line and checks every response byte against the Python model, then runs the original
+`top_L` demo's testbench.
+
+### Train
+
+```sh
+python -m sim.run --robot kestrel --seconds 60 --record obs.npy
+python main.py --robot kestrel --train 1000 --data obs.npy --save weights/kestrel
+```
+
+### Run on the robot
+
+```sh
+python tpu.py --robot kestrel --fpga /dev/ttyUSB0 --weights weights/kestrel
+rosrun bipedal_control rosnode.py _robot:=kestrel _tpu_host:=127.0.0.1
+```
+
+`tpu.py` refuses a ROS node configured for the other robot. Leave out `--fpga` to use the
+software governor. On Morty, `main.py --service NAME --micropython control_interface.py --ros`
+starts the mainboard's services and control-interface script before the ROS bridge.
+
+## Tests
+
+```sh
+python -m pytest
+```
+
+The suite checks that the profiles match MuJoCo's compiled models, that MGP packets and the
+governor behave as specified (including Morty's limit table from the Tulpa port), that frames
+survive split TCP reads, that the ROS bridge matches joints by name, that both robots stand
+through their shoves (directly and through the governor), that the governor RTL matches the
+Python model byte for byte and synthesises in Yosys, and that the generated files are current.
+Tests skip what needs TensorFlow, MuJoCo, Icarus Verilog or Yosys when they aren't installed.
+
+When a model changes, run `python -m tools.gen_fpga_limits` and `python -m tools.robot_table`.
 
 ## Detailed Descriptions
 
-### `rosnode.py`
+### `robots/`
 
-- **Location**: `/mother/Software_Firmware/rosnode.py`
-- **Purpose**: Acts as the interface between ROS and the TPU module. It handles the collection, normalization, and transmission of sensor data to the TPU, and receives optimized control signals for robot actuation.
-- **Functionality**:
-  - Initializes the ROS node and subscribers for sensor data.
-  - Normalizes sensor data using `StandardScaler`.
-  - Sends normalized data to the TPU module over a TCP/IP connection.
-  - Publishes the received control signals back to ROS for robot actuation.
-  - Facilitates communication with Dreamer-enhanced TPU processing, ensuring the control signals are based on strategic, high-level plans generated by the Dreamer algorithm.
+- **`profile.py`**: reads a MuJoCo model with the standard library: actuators in model order with
+  their joints, ranges, torque limits, group (leg, toe, waist, arm, hand) and real actuator part,
+  the sensors, and the `stand` keyframe.
+- **`observation.py`**: the observation vector: body-joint offsets from the standing pose,
+  velocities and torques, foot loads, hand positions, wrist force, roll, pitch, gyro rates and
+  the capture-point margin. Morty's layout is the original 60 inputs.
+- **`mgp.py`**: the MGP packet format and a bit-exact model of the FPGA governor.
+- **`link.py`**: checked TCP frames between `rosnode.py` and `tpu.py`, and the governor link
+  (serial FPGA or software model; zero torque on any fault).
 
 ### `tpu.py`
 
-- **Location**: Root directory
-- **Purpose**: Implements the main control algorithms using the Physics-Informed Neural Network (PINN), Reinforcement Learning (RL), and Dreamer-based world modelling. Also handles FPGA communication and CasADi-based trajectory optimisation.
-- **Functionality**:
-  - **`BipedalHumanoidPINN`**: A deep neural network (512 → 512 → 256 → 60) for stability and manipulation. When PYNQ is available, the intermediate layer is offloaded to the FPGA via DMA.
-  - **`DreamerModel`**: A GRU-based recurrent world model that produces high-level planning goals from current state, providing strategic foresight to the RL agent.
-  - **`RLAgent`**: An actor-critic RL agent that blends Dreamer goals into its policy to optimise control strategies over time.
-  - **`physics_informed_loss`**: Combines data-driven loss with control-effort, smoothness, and balance physics constraints.
-  - **`train`**: Joint training loop for the PINN and RL agent with periodic loss logging.
-  - **`optimize_with_casadi`**: Uses CasADi/IPOPT to refine control signals based on Dreamer goals.
-  - **`communicate_with_fpga`**: Exchanges control signals with the FPGA over serial, with graceful fallback when hardware is absent.
+- **`BipedalHumanoidPINN`**: 512 → 512 → 256 → actuators, tanh output. With PYNQ and
+  `$MORTY_BITSTREAM` set, the middle layer can be offloaded to the FPGA by DMA.
+- **`DreamerModel`**: a GRU world model producing high-level goals, one per actuator.
+- **`RLAgent`**: actor-critic; the actor sees the observation and Dreamer's goals side by side,
+  and the critic scores state-action pairs with a one-step stability reward.
+- **`physics_informed_loss`**: data loss plus control-effort, smoothness and balance terms.
+- **`refine`**: CasADi/IPOPT keeps controls within limits while tracking Dreamer's goals; the
+  solver is built once per robot.
+- **`ControlServer`**: the loop between the ROS node and the governor.
 
-### `uart_comm.v`
+### `rosnode.py`
 
-- **Purpose**: Defines the Verilog module for UART communication with the FPGA.
-- **Functionality**:
-  - Implements UART communication protocols.
-  - Facilitates data exchange between the FPGA and other components.
+Subscribes to `/joint_states`, `/hand_joint_states`, `/imu`, `/left_foot_force`,
+`/right_foot_force` (or the original `/foot_force`), `/object_force` and `/cp_margin`; publishes
+`/control_signals` and `/joint_commands`. See the module docstring for message types.
 
-### `top_L.v`
+### `fpga/`
 
-- **Purpose**: Defines the top-level Verilog module integrating the CPU, FPGA, and UART modules.
-- **Functionality**:
-  - Connects the CPU, FPGA, and UART communication.
-  - Manages data flow between components.
-
-### `cpu.v`
-
-- **Purpose**: Defines the Verilog module for the CPU.
-- **Functionality**:
-  - Implements the CPU operations and interfaces with the UART and FPGA modules.
-
-### `fpga.v`
-
-- **Purpose**: Defines the Verilog module for the FPGA.
-- **Functionality**:
-  - Implements FPGA operations and interfaces with the CPU and UART modules.
+The MGP torque governor (`governor.v`, one generated wrapper per robot), an 8N1 UART with mid-bit
+sampling (`uart_rx.v`, `uart_tx.v`), and the original CPU → UART → FPGA demo (`top_L.v`), whose
+UART now runs on the new receiver and transmitter. Details in [fpga/README.md](fpga/README.md).
 
 ### `main.py`
 
-- **Purpose**: Automates the compilation of Verilog modules, execution of the ROS node, starts systemd services, and runs MicroPython scripts for centralized control interfacing.
-- **Functionality**:
-  - Compiles the Verilog modules using `iverilog` and `vvp`.
-  - Runs the `rosnode.py` script using `rosrun`.
-  - Starts specified systemd services using `systemctl`.
-  - Executes a specified MicroPython script for centralized control interfacing.
-  - Orchestrates the integration of the Dreamer algorithm into the system, ensuring that high-level planning and strategic foresight are central to the control and operation of the robot.
+Bring-up steps, each run only when asked for; see `python main.py --help`.
 
 ### `mortymb.py`
 
-- **Purpose**: Defines and connects the electronic components of the robot’s motherboard using `skidl` for electronic design automation.
-- **Functionality**:
-  - **Project Structure**: Creates a standard KiCad project structure with directories for schematic files, footprints, symbols, 3D models, and output files (Gerber, BOM, Netlist).
-  - **Component Definition and Connection**: Defines components such as the NXP i.MX 8M Mini Quad, Xilinx Zynq MPSoC, and others, and establishes power and data connections between them.
-  - **File Generation**: Generates netlist, BOM, Gerber files, and exports these in the appropriate formats.
-  - **Library Integration**: Downloads and integrates component libraries (footprints and symbols) from provided URLs.
-  - **Git Integration**: Initializes a Git repository and commits the initial project structure.
-  - **Customization**: Configures project settings and user preferences for the KiCad project.
-  - **Dreamer Integration Consideration**: The design is structured to support the complex data flows and computational demands required by the Dreamer-enhanced control system.
+Defines Morty's mainboard components and connections with `skidl` and generates the KiCad
+project, netlist, BOM and Gerbers. See [mother/readme.md](mother/readme.md).
 
-## Appendix
+## Tulpa versions
 
-*will be revised*
+Both robots also run in Tulpa, HermiTech's own language, inside .RAV IDE
+(`workspace/kestrel` and `workspace/morty` in the dotRAV_IDE repository), and in Tulpa-vane's
+physics engine. The models in `models/` are the same files; MGP, the observation layout and the
+balance controllers here follow the Tulpa versions, so recordings, packets and gains carry
+across. See [models/README.md](models/README.md) for keeping the models in step.
 
-### Power and Ground Connections
+## Morty's mainboard
 
-- **GND**: Ground.
-- **i.MX8M_VCC**: Power supply for the NXP i.MX 8M Mini Quad.
-- **ZYNQ_VCC**: Power supply for the Xilinx Zynq MPSoC.
-- **SSD_VCC**: Power supply for the one terabyte external SSD.
-- **IMU_VCC**: Power supply for the Bosch BNO080.
-- **WIFI_BT_VCC**: Power supply for the Intel 9260NGW.
-- **TPU_VCC**: Power supply for the Google Coral Edge TPU.
-- **DRV_VCC**: Power supply for the TI DRV8432.
-- **USB_VCC**: Power supply for USB ports.
-- **ETH_VCC**: Power supply for the Ethernet controller and port.
-- **UART_VCC**: Power supply for UART communication module.
-- **PMIC_VCC**: Power supply from the Power Management IC.
-- **CLOCK_VCC**: Power supply for the Crystal Oscillator.
-- **FLASH_VCC**: Power supply for Flash memory.
-
-### Helper Function
-
-- **add_decoupling_caps(part, pin_name, gnd, num_caps=2)**:
-  - Adds decoupling capacitors to a specified part and pin.
-  - Decoupling capacitors help stabilize the power supply to the components.
-
-### Components
-
-The script defines the following components:
-
-- **U1**: NXP i.MX 8M Mini Quad, BGA-400.
-- **U2**: Xilinx Zynq MPSoC, BGA-484.
-- **U3**: Micron LPDDR4 4GB, BGA-178.
-- **U4**: Samsung eMMC 128GB, BGA-153.
-- **U5**: Bosch BNO080, LGA-28.
-- **U6**: Intel 9260NGW, M.2 (2230).
-- **U7**: Google Coral Edge TPU, M.2 Key E.
-- **U8**: TI DRV8432, HTSSOP-36.
-- **U9**: TI TPS65988, VQFN-48.
-- **U10**: Analog ADP5054, LFCSP-32.
-- **C1-C20**: 100nF Capacitors, 0805.
-- **L1**: Inductor (Power Filter), 0603.
-- **C21-C22**: 22uF Capacitors, 0805.
-- **R1-R2**: 10kΩ Resistors, 0603.
-- **U11**: Crystal Oscillator, 4-pin.
-- **D1**: Schottky Diode, SOD-123.
-- **U12**: Level Shifter, TSSOP-8.
-- **Q1**: N-Channel MOSFET, SOT-23.
-- **C23-C24**: 100uF Capacitors, 1210.
-- **R3-R4**: 47Ω Resistors, 0603.
-- **U13**: RTC (Real-Time Clock), SOIC-8.
-- **U14**: EEPROM, SOIC-8.
-- **J1**: Main Power Connector, Through-hole.
-- **J2**: Programming Header, Through-hole.
-- **J3**: UART Header, Through-hole.
-
-### Connections
-
-The `mortymb.py` script establishes connections for power and data lines between components:
-
-- **Power and Ground Connections**:
-  - Connects each component’s power and ground pins to the respective power nets.
-  - Example: `vcc += zynq['VCC']`.
-
-- **i.MX 8M Mini Quad and RAM**:
-  - Connects address and data lines between the i.MX 8M Mini Quad and LPDDR4 RAM modules.
-  - Example: `imx['AD0', 'AD1', ...] += ram['DQ0', 'DQ1', ...]`.
-
-- **FPGA**:
-  - Connects FPGA power and ground pins.
-  - Example: `vcc += fpga['VCC']`.
-
-- **UART Communication**:
-  - Connects UART communication lines between the i.MX 8M Mini Quad, Zynq MPSoC, and UART module.
-  - Example: `imx['GPIO1'] += uart['T1IN']`.
-
-- **i.MX 8M Mini Quad to USB**:
-  - Connects data lines between the i.MX 8M Mini Quad and USB controller.
-  - Example: `imx['GPIO21'] += usb['DP']`.
-
-- **i.MX 8M Mini Quad to Ethernet**:
-  - Connects data lines between the i.MX 8M Mini Quad and Ethernet controller.
-  - Example: `imx['GPIO0'] += eth['TXEN']`.
-
-- **PMIC**:
-  - Connects the PMIC to provide regulated power to various components.
-  - Example: `pmic['OUT1'] += imx['VCC']`.
-
-### Decoupling Capacitors
-
-Decoupling capacitors are essential for stabilizing the power supply to each component by filtering out noise and preventing voltage drops, which can be caused by sudden changes in current draw. The following guidelines are implemented in the `mortymb.py` script to add decoupling capacitors for each major component:
-
-- **Placement**: Decoupling capacitors are placed as close as possible to the power pins of each component to minimize inductive effects in the power supply traces.
-- **Capacitor Values**:
-  - **0.1 µF Capacitors**: Used for high-frequency noise filtering. These are the most common decoupling capacitors and are placed across the power supply pins of every IC.
-  - **10 µF Capacitors**: Used for lower frequency filtering and provide bulk capacitance to support power demands during sudden changes in load.
-- **Pin Connections**:
-  - Each power pin of a component is connected to both a 0.1 µF and a 10 µF capacitor.
-  - The capacitors are connected between the power pin and ground.
-
-Example code from `mortymb.py` to add decoupling capacitors:
-
-```python
-from skidl import Part, Net
-'''
-if im even using skidl
-at this point... *needing outside footprints 
-and kicad 8.🙄
-'''
-
-def add_decoupling_caps(part, pin_name, gnd, num_caps=2):
-    for _ in range(num_caps):
-        cap = Part('Device', 'C', value='0.1uF')
-        cap[1] += part[pin_name]
-        cap[2] += gnd
-    bulk_cap = Part('Device', 'C', value='10uF')
-    bulk_cap[1] += part[pin_name]
-    bulk_cap[2] += gnd
-
-# Example usage:
-vcc = Net('VCC')
-gnd = Net('GND')
-imx = Part('Processor', 'iMX8M', footprint='BGA-400')
-add_decoupling_caps(imx, 'VCC', gnd)
-```
-
-### GPIO Capabilities
-
-The current design includes GPIO (General Purpose Input/Output) integration for enhanced sensor interfacing and integral control capabilities, making the system versatile for future expansions and customizations.
-
-## Conclusion
-
-This project aims to provide a comprehensive system for controlling a bipedal humanoid robot and integrating advanced hardware with sophisticated software algorithm so the robot can achieve stable and optimized performance in real-time environments.
+Morty's mainboard fits a 7.5 x 2.5 inch tin: NXP i.MX 8M Mini Quad, Xilinx Zynq UltraScale+
+MPSoC, 4 GB LPDDR4, 128 GB eMMC, Bosch BNO080 IMU, Intel 9260NGW Wi-Fi/Bluetooth, Google Coral
+Edge TPU, TI DRV8432 motor drivers and a TI TPS65988 / ADP5054 power tree, about 32 W in all.
+The netlist, BOM, power budget, decoupling scheme and OS and boot plans are in
+[`mother/`](mother/readme.md). Kestrel runs the same control stack on a Jetson AGX Thor, with the
+governor's limits generated for its 35 actuators.

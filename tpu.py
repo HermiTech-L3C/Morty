@@ -1,326 +1,321 @@
-import tensorflow as tf
-from tensorflow.keras import layers, models, optimizers
-import numpy as np
+"""TPU-side control server for Kestrel and Morty.
+
+Receives observation frames from the ROS node, turns them into joint torques and sends back
+what the FPGA torque governor lets through:
+
+    observation -> Dreamer goals -> CasADi refinement (or the RL actor) -> torques
+                -> MGP packet -> FPGA governor (clamp, slew, watchdog) -> ROS node
+
+Every width comes from the robot profile (robots/), so one script serves both robots:
+
+    python tpu.py --robot kestrel                   # 91 observations in, 35 torques out
+    python tpu.py --robot morty --fpga /dev/ttyUSB0 # 60 in, 18 out, real FPGA governor
+
+Without --fpga the bit-exact software governor (robots.mgp.GovernorModel) does the clamping.
+The learning models need TensorFlow; the server, optimiser and governor link do not.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
 import socket
-import serial
-import casadi as ca
+from functools import lru_cache
+from typing import Optional, Sequence
 
-import logging as _logging
+import numpy as np
 
-# Attempt to import PYNQ for FPGA acceleration; fall back gracefully if unavailable
-try:
-    from pynq import Overlay, allocate  # PYNQ library to interface with the FPGA
-    _pynq_available = True
-except ImportError:
-    _pynq_available = False
+import robots
+from robots.link import (KIND_HELLO, KIND_OBS, KIND_TORQUE, GovernorLink, recv_frame,
+                         send_frame)
+from robots.observation import layout_for
 
-# Load FPGA overlay only when PYNQ is present
-_overlay = None
+log = logging.getLogger("tpu")
+
+try:  # TensorFlow is only needed for the learning models
+    import tensorflow as tf
+    from tensorflow.keras import layers, models, optimizers
+except ImportError:  # pragma: no cover - depends on the machine
+    tf = None
+
+# PYNQ (FPGA DMA offload of the PINN's middle layer) is optional too, and is only touched
+# when a model asks for it, never at import.
 _dma = None
-if _pynq_available:
-    try:
-        _overlay = Overlay("/path/to/your/bitstream.bit")  # Ensure the correct bitstream is loaded
-        _dma = _overlay.axi_dma_0  # Access the DMA interface for data transfer
-    except Exception as _e:
-        _logging.warning(f"FPGA overlay unavailable: {_e}. Falling back to CPU-only mode.")
-        _pynq_available = False
-
-# Neural Network Architecture for PINN with FPGA Acceleration
-class BipedalHumanoidPINN(models.Model):
-    def __init__(self, use_fpga=True):
-        super(BipedalHumanoidPINN, self).__init__()
-        self.fc1 = layers.Dense(512, activation='relu', input_shape=(60,))
-        self.fc2 = layers.Dense(512, activation='relu')
-        self.fc3 = layers.Dense(256, activation='relu')
-        self.fc4 = layers.Dense(60)
-        self.dropout = layers.Dropout(0.4)
-        self.use_fpga = use_fpga and _pynq_available
-
-    def call(self, inputs, training=False):
-        x = self.fc1(inputs)
-        x = self.fc2(x)
-        if training:
-            x = self.dropout(x)
-        x = self.fc3(x)
-
-        if self.use_fpga:
-            x = self.offload_to_fpga(x)  # Offload specific operations to FPGA
-
-        control_signals = self.fc4(x)
-        return control_signals
-
-    def offload_to_fpga(self, data):
-        # Convert TensorFlow tensor to numpy array before DMA transfer
-        data_np = data.numpy() if hasattr(data, 'numpy') else np.array(data)
-
-        # Allocate input and output buffers for DMA transfer
-        input_buffer = allocate(shape=data_np.shape, dtype=np.float32)
-        output_buffer = allocate(shape=data_np.shape, dtype=np.float32)
-
-        # Copy data to input buffer
-        np.copyto(input_buffer, data_np.astype(np.float32))
-
-        # Start DMA transfer to the FPGA
-        _dma.sendchannel.transfer(input_buffer)
-        _dma.recvchannel.transfer(output_buffer)
-        _dma.sendchannel.wait()
-        _dma.recvchannel.wait()
-
-        # Copy results from the output buffer back as a tensor
-        processed_data = tf.constant(np.copy(output_buffer), dtype=tf.float32)
-        return processed_data
 
 
-# Dreamer World Model for high-level planning and strategic foresight
-class DreamerModel(models.Model):
-    """Recurrent world model that predicts high-level planning goals from current state."""
-
-    def __init__(self, input_dim=60, action_dim=60, hidden_dim=256):
-        super(DreamerModel, self).__init__()
-        self.hidden_dim = hidden_dim
-        self.gru = layers.GRU(hidden_dim, return_sequences=False)
-        self.fc_goal = layers.Dense(action_dim)
-
-    def call(self, inputs, training=False):
-        # Accept either (batch, input_dim) or (batch, timesteps, input_dim)
-        if len(inputs.shape) == 2:
-            inputs = tf.expand_dims(inputs, axis=1)
-        h = self.gru(inputs, training=training)
-        goals = self.fc_goal(h)
-        return goals
-
-
-# Reinforcement Learning Agent integrated with Dreamer for high-level planning
-class RLAgent(models.Model):
-    """Actor-critic RL agent that uses Dreamer goals to guide action selection."""
-
-    def __init__(self, input_dim=60, action_dim=60, hidden_dim=256, dreamer_model=None,
-                 goal_blend_weight=0.1):
-        super(RLAgent, self).__init__()
-        self.dreamer_model = dreamer_model
-        # Weight controlling how strongly Dreamer goals influence the actor input.
-        # A value of 0 disables Dreamer influence; 1 makes goals equal to state weight.
-        self.goal_blend_weight = goal_blend_weight
-        # Actor network
-        self.actor_fc1 = layers.Dense(hidden_dim, activation='relu')
-        self.actor_fc2 = layers.Dense(action_dim, activation='tanh')
-        # Critic network
-        self.critic_fc1 = layers.Dense(hidden_dim, activation='relu')
-        self.critic_fc2 = layers.Dense(1)
-
-    def actor(self, state, training=False):
-        if self.dreamer_model is not None:
-            goals = self.dreamer_model(state, training=training)
-            # Blend Dreamer planning goals into the state representation
-            combined = state + self.goal_blend_weight * goals
-        else:
-            combined = state
-        x = self.actor_fc1(combined)
-        return self.actor_fc2(x)
-
-    def critic(self, state, training=False):
-        x = self.critic_fc1(state)
-        return self.critic_fc2(x)
-
-    def call(self, inputs, training=False):
-        return self.actor(inputs, training=training)
-
-
-# Physics-informed loss combining data-driven and physical constraints
-def physics_informed_loss(pinn_model, inputs, targets=None,
-                          effort_weight=0.1, smoothness_weight=0.01, balance_weight=0.1):
-    """Compute physics-informed loss with control-effort and smoothness constraints.
-
-    Args:
-        pinn_model: The PINN model instance.
-        inputs: Input tensor of shape (batch, input_dim).
-        targets: Optional target tensor for supervised guidance.
-        effort_weight (float): Penalty weight for large control effort (default 0.1).
-        smoothness_weight (float): Penalty weight for input-gradient magnitude (default 0.01).
-        balance_weight (float): Penalty weight for non-zero mean control force (default 0.1).
-
-    Returns:
-        Scalar total loss tensor.
-    """
-    inputs_var = tf.Variable(inputs, trainable=False, dtype=tf.float32)
-
-    with tf.GradientTape() as tape:
-        tape.watch(inputs_var)
-        predictions = pinn_model(inputs_var, training=True)
-
-    grads = tape.gradient(predictions, inputs_var)
-
-    # Data loss
-    if targets is not None:
-        data_loss = tf.reduce_mean(tf.square(predictions - targets))
-    else:
-        data_loss = tf.reduce_mean(tf.square(predictions))
-
-    # Physics constraint: penalise large control effort
-    effort_loss = tf.reduce_mean(tf.square(predictions))
-
-    # Physics constraint: penalise rapid changes across the batch (smoothness)
-    smoothness_loss = tf.reduce_mean(tf.square(grads)) if grads is not None else 0.0
-
-    # Balance constraint: net control force should be near zero
-    balance_loss = tf.square(tf.reduce_mean(predictions))
-
-    total_loss = data_loss + effort_weight * effort_loss + smoothness_weight * smoothness_loss + balance_weight * balance_loss
-    return total_loss
-
-
-# Training loop coordinating PINN and RL agent with Dreamer integration
-def train(pinn_model, rl_agent, optimizer_pinn, optimizer_rl, inputs, num_epochs=1000):
-    """Train the PINN and RL agent jointly.
-
-    Args:
-        pinn_model: The PINN model instance.
-        rl_agent: The RL agent instance.
-        optimizer_pinn: Keras optimizer for the PINN.
-        optimizer_rl: Keras optimizer for the RL agent.
-        inputs: numpy array of shape (N, input_dim) used as training data.
-        num_epochs (int): Number of training epochs.
-    """
-    inputs_tensor = tf.constant(inputs, dtype=tf.float32)
-
-    for epoch in range(num_epochs):
-        # --- Train PINN ---
-        with tf.GradientTape() as tape_pinn:
-            pinn_loss = physics_informed_loss(pinn_model, inputs_tensor)
-
-        grads_pinn = tape_pinn.gradient(pinn_loss, pinn_model.trainable_variables)
-        optimizer_pinn.apply_gradients(zip(grads_pinn, pinn_model.trainable_variables))
-
-        # --- Train RL agent ---
-        with tf.GradientTape() as tape_rl:
-            actions = rl_agent(inputs_tensor, training=True)
-            values = rl_agent.critic(inputs_tensor, training=True)
-            # Simplified advantage actor-critic loss
-            actor_loss = -tf.reduce_mean(values)
-            critic_loss = tf.reduce_mean(
-                tf.square(values - tf.stop_gradient(tf.reduce_mean(values)))
-            )
-            rl_loss = actor_loss + 0.5 * critic_loss
-
-        grads_rl = tape_rl.gradient(rl_loss, rl_agent.trainable_variables)
-        optimizer_rl.apply_gradients(zip(grads_rl, rl_agent.trainable_variables))
-
-        if epoch % 100 == 0:
-            print(f"Epoch {epoch:4d}: PINN Loss = {float(pinn_loss):.4f}, RL Loss = {float(rl_loss):.4f}")
-
-
-# Define the optimization problem using CasADi with integration of Dreamer planning
-def define_optimization_problem(dreamer_goals):
-    n_controls = 60
-    u = ca.MX.sym('u', n_controls)
-
-    # Objective: Minimize control effort while achieving goals set by Dreamer
-    effort_objective = ca.mtimes(u.T, u)
-    goal_tracking_objective = ca.sumsqr(u - dreamer_goals)
-
-    objective = effort_objective + 0.1 * goal_tracking_objective  # Weighted sum of objectives
-
-    # Define constraints (example: control signals must be within certain limits)
-    lb_u = -np.ones(n_controls) * 1.0  # Lower bound for control signals
-    ub_u = np.ones(n_controls) * 1.0  # Upper bound for control signals
-
-    nlp = {'x': u, 'f': objective}
-    opts = {'ipopt.print_level': 0, 'print_time': 0}
-    solver = ca.nlpsol('solver', 'ipopt', nlp, opts)
-    
-    return solver, lb_u, ub_u
-
-# Cross-communication between Dreamer and CasADi
-def optimize_with_casadi(dreamer_model, inputs):
-    # Get high-level goals from Dreamer
-    dreamer_goals = dreamer_model(inputs)
-
-    # Define the optimization problem based on Dreamer's goals
-    solver, lb_u, ub_u = define_optimization_problem(dreamer_goals)
-
-    # Solve the optimization problem
-    sol = solver(x0=dreamer_goals, lbx=lb_u, ubx=ub_u)
-    optimized_controls = sol['x'].full().flatten()
-
-    return optimized_controls
-
-# Initialize TCP/IP communication with ROS node
-def initialize_socket_connection():
-    server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    server_socket.bind(('0.0.0.0', 5000))  # Replace with appropriate IP and PORT if needed
-    server_socket.listen(1)
-    print("Waiting for connection...")
-    conn, addr = server_socket.accept()
-    print(f"Connected by {addr}")
-    return conn
-
-# Initialize serial communication with FPGA
-def initialize_serial(port='/dev/ttyUSB0', baudrate=9600):
-    try:
-        ser = serial.Serial(port, baudrate)
-        return ser
-    except serial.SerialException as e:
-        print(f"Failed to initialize serial communication: {e}")
-        return None
-
-# Serial connection is initialised on demand (not at module import time)
-_ser = None
-
-def get_serial(port='/dev/ttyUSB0', baudrate=9600):
-    """Return a cached serial connection, initialising it on first call."""
-    global _ser
-    if _ser is None:
-        _ser = initialize_serial(port, baudrate)
-    return _ser
-
-# Send and receive data to/from FPGA
-def communicate_with_fpga(control_signals, port='/dev/ttyUSB0', baudrate=9600):
-    """Send control signals to FPGA over serial and return the processed response.
-
-    Falls back to returning the original signals when serial is unavailable.
-    """
-    ser = get_serial(port, baudrate)
-    if ser is None:
-        print("Serial connection unavailable; returning original control signals.")
-        return control_signals
-    try:
-        ser.write(control_signals.tobytes())
-        optimized_control_signal = ser.read(size=240)  # 60 float32 values × 4 bytes
-        optimized_control_signal = np.frombuffer(optimized_control_signal, dtype=np.float32)
-        return optimized_control_signal
-    except Exception as e:
-        print(f"Error in communication with FPGA: {e}")
-        return control_signals  # Return the original control signals if FPGA communication fails
-
-# Main loop for receiving data from ROS node, processing it, and sending back control signals
-def main():
-    conn = initialize_socket_connection()
-    pinn_model = BipedalHumanoidPINN()
-    dreamer_model = DreamerModel(input_dim=60, action_dim=60)  # Example Dreamer model initialization
-    rl_agent = RLAgent(input_dim=60, action_dim=60, dreamer_model=dreamer_model)
-    optimizer_pinn = optimizers.Adam(learning_rate=0.001)
-    optimizer_rl = optimizers.Adam(learning_rate=0.001)
-
-    while True:
+def _fpga_dma():
+    """The bitstream's AXI DMA, loaded once from $MORTY_BITSTREAM; None when unavailable."""
+    global _dma
+    if _dma is None:
+        path = os.environ.get("MORTY_BITSTREAM")
+        if not path:
+            return None
         try:
-            data = conn.recv(240)  # Adjust size if necessary
-            if not data:
-                break
-            inputs = np.frombuffer(data, dtype=np.float32).reshape(1, -1)
+            from pynq import Overlay
+            _dma = Overlay(path).axi_dma_0
+        except Exception as e:  # noqa: BLE001 - no board, no bitstream, no PYNQ
+            log.warning("FPGA overlay unavailable (%s); running the PINN on the CPU", e)
+            _dma = False
+    return _dma or None
 
-            # Use the integrated Dreamer and CasADi to optimize control signals
-            optimized_control_signals = optimize_with_casadi(dreamer_model, inputs)
 
-            # Communicate with FPGA and refine control signals
-            final_control_signals = communicate_with_fpga(optimized_control_signals)
+# ------------------------------------------------------------------ learning models
+if tf is not None:
 
-            # Send the final control signals back to the ROS node
-            conn.sendall(final_control_signals.tobytes())
-        except socket.error as e:
-            print(f"Socket error: {e}")
-            break
+    class BipedalHumanoidPINN(models.Model):
+        """Physics-informed network: observation (obs_dim) -> normalised torques (n_actuators)."""
 
-    conn.close()
+        def __init__(self, obs_dim: int, act_dim: int, use_fpga: bool = False):
+            super().__init__()
+            self.obs_dim, self.act_dim = obs_dim, act_dim
+            self.fc1 = layers.Dense(512, activation="relu")
+            self.fc2 = layers.Dense(512, activation="relu")
+            self.fc3 = layers.Dense(256, activation="relu")
+            self.fc4 = layers.Dense(act_dim, activation="tanh")
+            self.dropout = layers.Dropout(0.4)
+            self.use_fpga = use_fpga and _fpga_dma() is not None
+
+        def call(self, inputs, training=False):
+            x = self.fc1(inputs)
+            x = self.fc2(x)
+            if training:
+                x = self.dropout(x)
+            x = self.fc3(x)
+            if self.use_fpga and not training:
+                x = self.offload_to_fpga(x)
+            return self.fc4(x)
+
+        def offload_to_fpga(self, data):
+            from pynq import allocate
+            dma = _fpga_dma()
+            data_np = data.numpy() if hasattr(data, "numpy") else np.array(data)
+            inp = allocate(shape=data_np.shape, dtype=np.float32)
+            out = allocate(shape=data_np.shape, dtype=np.float32)
+            np.copyto(inp, data_np.astype(np.float32))
+            dma.sendchannel.transfer(inp)
+            dma.recvchannel.transfer(out)
+            dma.sendchannel.wait()
+            dma.recvchannel.wait()
+            return tf.constant(np.copy(out), dtype=tf.float32)
+
+    class DreamerModel(models.Model):
+        """Recurrent world model: observation (or a short history) -> high-level goals."""
+
+        def __init__(self, obs_dim: int, act_dim: int, hidden_dim: int = 256):
+            super().__init__()
+            self.gru = layers.GRU(hidden_dim, return_sequences=False)
+            self.fc_goal = layers.Dense(act_dim, activation="tanh")
+
+        def call(self, inputs, training=False):
+            if len(inputs.shape) == 2:          # (batch, obs) -> (batch, 1, obs)
+                inputs = tf.expand_dims(inputs, axis=1)
+            return self.fc_goal(self.gru(inputs, training=training))
+
+    class RLAgent(models.Model):
+        """Actor-critic agent; the actor sees the observation and Dreamer's goals side by side.
+
+        The first version added goals to the state, which only worked while both were 60 wide;
+        Kestrel's 91 observations drive 35 actuators, so the two are concatenated instead.
+        The critic is Q(s, a), so the actor's loss reaches the actor's weights.
+        """
+
+        def __init__(self, obs_dim: int, act_dim: int, hidden_dim: int = 256,
+                     dreamer_model=None, goal_blend_weight: float = 0.1):
+            super().__init__()
+            self.dreamer_model = dreamer_model
+            self.goal_blend_weight = goal_blend_weight
+            self.obs_dim, self.act_dim = obs_dim, act_dim
+            self.hidden_dim = hidden_dim
+            self.actor_fc1 = layers.Dense(hidden_dim, activation="relu")
+            self.actor_fc2 = layers.Dense(act_dim, activation="tanh")
+            self.critic_fc1 = layers.Dense(hidden_dim, activation="relu")
+            self.critic_fc2 = layers.Dense(1)
+
+        def build(self, input_shape=None):
+            width = self.obs_dim + self.act_dim
+            for layer, shape in ((self.actor_fc1, width), (self.actor_fc2, self.hidden_dim),
+                                 (self.critic_fc1, width), (self.critic_fc2, self.hidden_dim)):
+                if not layer.built:
+                    layer.build((None, shape))
+            super().build(input_shape)
+
+        def actor(self, state, training=False):
+            if self.dreamer_model is not None:
+                goals = self.dreamer_model(state, training=training)
+            else:
+                goals = tf.zeros((tf.shape(state)[0], self.act_dim), dtype=state.dtype)
+            x = tf.concat([state, self.goal_blend_weight * goals], axis=-1)
+            return self.actor_fc2(self.actor_fc1(x))
+
+        def critic(self, state, action, training=False):
+            return self.critic_fc2(self.critic_fc1(tf.concat([state, action], axis=-1)))
+
+        def call(self, inputs, training=False):
+            return self.actor(inputs, training=training)
+
+    def physics_informed_loss(pinn_model, inputs, targets=None, effort_weight=0.1,
+                              smoothness_weight=0.01, balance_weight=0.1):
+        """Data loss plus control effort, input-smoothness and zero-net-torque penalties."""
+        inputs = tf.convert_to_tensor(inputs, dtype=tf.float32)
+        with tf.GradientTape() as tape:
+            tape.watch(inputs)
+            predictions = pinn_model(inputs, training=True)
+        grads = tape.gradient(predictions, inputs)
+        if targets is not None:
+            data_loss = tf.reduce_mean(tf.square(predictions - targets))
+        else:
+            data_loss = tf.constant(0.0)
+        effort_loss = tf.reduce_mean(tf.square(predictions))
+        smoothness_loss = tf.reduce_mean(tf.square(grads)) if grads is not None else 0.0
+        balance_loss = tf.square(tf.reduce_mean(predictions))
+        return (data_loss + effort_weight * effort_loss + smoothness_weight * smoothness_loss
+                + balance_weight * balance_loss)
+
+    def stability_reward(obs, action):
+        """One-step reward from the observation's tail (roll, pitch, gyro x/y, 10 x margin)."""
+        roll, pitch, margin = obs[:, -5], obs[:, -4], obs[:, -1]
+        return (0.1 * margin - (tf.square(roll) + tf.square(pitch))
+                - 0.01 * tf.reduce_mean(tf.square(action), axis=-1))
+
+    def train(pinn_model, rl_agent, optimizer_pinn, optimizer_rl, inputs, num_epochs=1000,
+              targets=None, log_every=100):
+        """Train the PINN and the RL agent on recorded observations (sim/run.py --record)."""
+        x = tf.constant(inputs, dtype=tf.float32)
+        y = None if targets is None else tf.constant(targets, dtype=tf.float32)
+        history = []
+        for epoch in range(num_epochs):
+            with tf.GradientTape() as tape_pinn:
+                pinn_loss = physics_informed_loss(pinn_model, x, y)
+            g = tape_pinn.gradient(pinn_loss, pinn_model.trainable_variables)
+            optimizer_pinn.apply_gradients(
+                [(gi, v) for gi, v in zip(g, pinn_model.trainable_variables) if gi is not None])
+
+            with tf.GradientTape() as tape_rl:
+                actions = rl_agent.actor(x, training=True)
+                r = stability_reward(x, actions)
+                q_taken = tf.squeeze(rl_agent.critic(x, tf.stop_gradient(actions)), -1)
+                critic_loss = tf.reduce_mean(tf.square(q_taken - tf.stop_gradient(r)))
+                actor_loss = -tf.reduce_mean(rl_agent.critic(x, actions))
+                rl_loss = actor_loss + 0.5 * critic_loss
+            g = tape_rl.gradient(rl_loss, rl_agent.trainable_variables)
+            optimizer_rl.apply_gradients(
+                [(gi, v) for gi, v in zip(g, rl_agent.trainable_variables) if gi is not None])
+            history.append((float(pinn_loss), float(rl_loss)))
+            if log_every and epoch % log_every == 0:
+                print(f"Epoch {epoch:4d}: PINN loss = {float(pinn_loss):.4f}, RL loss = {float(rl_loss):.4f}")
+        return history
+
+    def build_models(profile, obs_dim: int, use_fpga: bool = False):
+        n = profile.n_actuators
+        pinn = BipedalHumanoidPINN(obs_dim, n, use_fpga=use_fpga)
+        dreamer = DreamerModel(obs_dim, n)
+        agent = RLAgent(obs_dim, n, dreamer_model=dreamer)
+        return pinn, dreamer, agent, optimizers.Adam(1e-3), optimizers.Adam(1e-3)
+
+
+def _require_tf() -> None:
+    if tf is None:
+        raise SystemExit("TensorFlow is not installed: pip install tensorflow")
+
+
+# ------------------------------------------------------------------ CasADi refinement
+@lru_cache(maxsize=None)
+def define_optimization_problem(n_controls: int, goal_weight: float = 0.1):
+    """min u'u + w |u - g|^2, -1 <= u <= 1, with Dreamer's goals g as a parameter.
+
+    Built once per width and reused every tick (the first version rebuilt IPOPT each call).
+    """
+    import casadi as ca
+    u = ca.MX.sym("u", n_controls)
+    g = ca.MX.sym("g", n_controls)
+    objective = ca.dot(u, u) + goal_weight * ca.sumsqr(u - g)
+    nlp = {"x": u, "p": g, "f": objective}
+    opts = {"ipopt.print_level": 0, "print_time": 0, "ipopt.sb": "yes"}
+    solver = ca.nlpsol("solver", "ipopt", nlp, opts)
+    return solver, -np.ones(n_controls), np.ones(n_controls)
+
+
+def refine(goals: Sequence[float], goal_weight: float = 0.1) -> np.ndarray:
+    """Normalised controls from Dreamer's goals; closed form if CasADi isn't installed."""
+    g = np.asarray(goals, dtype=float).reshape(-1)
+    try:
+        solver, lb, ub = define_optimization_problem(len(g), goal_weight)
+    except ImportError:
+        return np.clip(goal_weight * g / (1.0 + goal_weight), -1.0, 1.0)
+    sol = solver(x0=np.clip(g, -1, 1), p=g, lbx=lb, ubx=ub)
+    return np.asarray(sol["x"].full()).reshape(-1)
+
+
+def optimize_with_casadi(dreamer_model, inputs) -> np.ndarray:
+    goals = dreamer_model(inputs)
+    goals = goals.numpy() if hasattr(goals, "numpy") else np.asarray(goals)
+    return refine(goals.reshape(-1))
+
+
+# ------------------------------------------------------------------ server
+class ControlServer:
+    def __init__(self, robot: str, fpga_port: Optional[str] = None, baud: int = 1_000_000,
+                 policy: str = "dreamer", weights: Optional[str] = None):
+        self.profile = robots.load(robot)
+        self.layout = layout_for(self.profile)
+        self.governor = GovernorLink(self.profile, fpga_port, baud)
+        self.policy = policy
+        _require_tf()
+        self.pinn, self.dreamer, self.agent, _, _ = build_models(self.profile, self.layout.dim)
+        if weights:
+            for name, mdl in (("pinn", self.pinn), ("dreamer", self.dreamer), ("agent", self.agent)):
+                mdl(tf.zeros((1, self.layout.dim)))
+                mdl.load_weights(f"{weights}.{name}.weights.h5")
+
+    def step(self, obs: Sequence[float]) -> np.ndarray:
+        x = np.asarray(obs, dtype=np.float32).reshape(1, -1)
+        if self.policy == "rl":
+            u = self.agent(x).numpy().reshape(-1)
+        elif self.policy == "pinn":
+            u = self.pinn(x).numpy().reshape(-1)
+        else:
+            u = optimize_with_casadi(self.dreamer, x)
+        torques, _ = self.governor.exchange(self.profile.denormalize(u))
+        return np.asarray(torques, dtype=np.float32)
+
+    def serve(self, host: str = "0.0.0.0", port: int = 5000) -> None:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind((host, port))
+        srv.listen(1)
+        log.info("%s control server on %s:%d (%d observations -> %d torques, governor: %s)",
+                 self.profile.title, host, port, self.layout.dim, self.profile.n_actuators,
+                 self.governor.backend)
+        conn, addr = srv.accept()
+        log.info("ROS node connected from %s", addr)
+        with conn:
+            _, hello = recv_frame(conn, KIND_HELLO, 2)
+            if [int(v) for v in hello] != [self.profile.n_actuators, self.layout.dim]:
+                raise SystemExit(f"ROS node is configured for a different robot: {hello}")
+            while True:
+                try:
+                    _, obs = recv_frame(conn, KIND_OBS, self.layout.dim)
+                except ConnectionError:
+                    break
+                send_frame(conn, KIND_TORQUE, self.step(obs))
+        log.info("governor: %s", self.governor.stats())
+        self.governor.close()
+
+
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--robot", default=robots.DEFAULT_ROBOT, choices=robots.available())
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--port", type=int, default=5000)
+    ap.add_argument("--fpga", metavar="SERIAL_PORT", help="FPGA governor UART, e.g. /dev/ttyUSB0")
+    ap.add_argument("--baud", type=int, default=1_000_000)
+    ap.add_argument("--policy", choices=["dreamer", "rl", "pinn"], default="dreamer")
+    ap.add_argument("--weights", help="prefix of weights saved by main.py --train")
+    a = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
+    ControlServer(a.robot, a.fpga, a.baud, a.policy, a.weights).serve(a.host, a.port)
+
 
 if __name__ == "__main__":
     main()

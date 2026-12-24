@@ -1,3 +1,4 @@
+`timescale 1ns/1ps
 module cpu_module (
     input wire clk,
     input wire reset,

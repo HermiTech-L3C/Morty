@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest
+pillow           # tools/render.py
+# System packages for the FPGA tests: sudo apt-get install iverilog yosys

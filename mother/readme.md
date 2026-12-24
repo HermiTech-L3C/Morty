@@ -1,5 +1,11 @@
 # Morty Project: Advanced Robotics Motherboard Design
 
+> This folder is Morty's mainboard. Kestrel, Morty's full-size successor, runs the same control
+> stack (`tpu.py`, `rosnode.py`, the FPGA torque governor in `../fpga/`) on an NVIDIA Jetson AGX
+> Thor with RobStride actuators on CAN; see [docs/robots.md](../docs/robots.md). On this board the
+> Zynq is where the MGP torque governor (`../fpga/governor_morty.v`) runs, between the i.MX 8M and the
+> DRV8432 motor drivers.
+
 ## Overview
 
 The Morty Project is dedicated to developing an advanced, small-form-factor robotics motherboard, optimized for high performance within constrained dimensions. The motherboard is designed to fit inside a 7 1/2 x 2 1/2 inch enclosure and will serve as the central hub for a sophisticated robot incorporating ROS (Robot Operating System) for real-time control, advanced AI processing, and seamless connectivity.
@@ -15,7 +21,7 @@ This README provides a comprehensive guide to the project's design, focusing on 
 
 ## Conceptual Representation
 
-![mortDiagram](https://github.com/HermiTech-LLC/Morty/blob/main/Images/MortBoard%20-%20for%20Paris%20Cookie%20Tin.png)
+![mortDiagram](../Images/MortBoard%20-%20for%20Paris%20Cookie%20Tin.png)
 
 ## Power Distribution
 
