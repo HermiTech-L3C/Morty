@@ -1,0 +1,12 @@
+# Control stack (tpu.py, main.py, robots/)
+numpy
+casadi           # Dreamer-goal refinement (tpu.py falls back to a closed form without it)
+pyserial         # FPGA governor UART (tpu.py --fpga)
+tensorflow       # PINN, Dreamer and RL agent (tpu.py, main.py --train)
+
+# Simulation (sim/, tools/render.py)
+mujoco
+
+# Optional, on the robot
+# pynq           # FPGA DMA offload of the PINN's middle layer ($MORTY_BITSTREAM)
+# ROS 1 (rospy, sensor_msgs, geometry_msgs, std_msgs) for mother/Software_Firmware/rosnode.py

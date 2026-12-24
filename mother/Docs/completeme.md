@@ -35,7 +35,7 @@
 2. **List Software Dependencies**
    - AI/ML libraries: PyTorch, TensorFlow, scikit-learn.
    - ROS (Robot Operating System) and additional ROS packages for sensor data processing and control.
-   - Custom scripts: `main.py`, `rospinn.py`, and other necessary Python modules for interfacing with hardware.
+   - Custom scripts: `main.py`, `tpu.py`, `mother/Software_Firmware/rosnode.py`, the `robots/` package and `models/morty.xml` (the control stack reads its sizes from the model), and other necessary Python modules for interfacing with hardware.
    - FPGA bitstreams and Verilog/VHDL modules for custom processing tasks.
    - Communication libraries for UART, TCP/IP, and any necessary protocols.
 
@@ -110,15 +110,19 @@
      ```sh
      DESCRIPTION = "Bipedal Humanoid Scripts"
      LICENSE = "MIT"
-     SRC_URI = "file://main.py file://rospinn.py"
+     SRC_URI = "file://main.py file://tpu.py file://rosnode.py file://robots file://models"
 
+     # Keep the repository layout under /opt/morty: tpu.py and rosnode.py import robots/,
+     # which reads models/morty.xml.
      do_install() {
-         install -d ${D}${bindir}
-         install -m 0755 ${WORKDIR}/main.py ${D}${bindir}/main.py
-         install -m 0755 ${WORKDIR}/rospinn.py ${D}${bindir}/rospinn.py
+         install -d ${D}/opt/morty/robots ${D}/opt/morty/models ${D}/opt/morty/mother/Software_Firmware
+         install -m 0755 ${WORKDIR}/main.py ${WORKDIR}/tpu.py ${D}/opt/morty/
+         install -m 0755 ${WORKDIR}/rosnode.py ${D}/opt/morty/mother/Software_Firmware/
+         install -m 0644 ${WORKDIR}/robots/*.py ${D}/opt/morty/robots/
+         install -m 0644 ${WORKDIR}/models/morty.xml ${D}/opt/morty/models/
      }
 
-     RDEPENDS_${PN} = "python3 torch ros"
+     RDEPENDS_${PN} = "python3 python3-numpy python3-pyserial tensorflow ros"
      ```
 
    - **FPGA Bitstream Recipe**:

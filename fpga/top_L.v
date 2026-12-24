@@ -1,3 +1,4 @@
+`timescale 1ns/1ps
 module top_level (
     input wire clk,
     input wire reset,
