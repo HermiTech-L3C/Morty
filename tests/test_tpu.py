@@ -20,7 +20,7 @@ needs_tf = pytest.mark.skipif(tpu.tf is None, reason="needs TensorFlow")
 
 
 @needs_tf
-@pytest.mark.parametrize("name,obs,act", [("kestrel", 112, 42), ("morty", 60, 18)])
+@pytest.mark.parametrize("name,obs,act", [("kestrel", 118, 44), ("morty", 60, 18)])
 def test_models_are_sized_by_the_profile(name, obs, act):
     p = robots.load(name)
     pinn, dreamer, agent, opt_p, opt_r = tpu.build_models(p, obs)

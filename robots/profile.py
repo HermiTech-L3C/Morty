@@ -177,7 +177,7 @@ def _group_of(joint: str) -> str:
         return "waist"
     if "neck" in j:
         return "neck"
-    if any(p in j for p in ("shoulder", "elbow", "wrist")):
+    if any(p in j for p in ("shrug", "shoulder", "elbow", "wrist")):
         return "arm"
     return "leg"
 

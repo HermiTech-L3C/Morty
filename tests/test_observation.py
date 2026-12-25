@@ -13,8 +13,8 @@ def test_morty_keeps_the_original_60_inputs():
 
 
 def test_kestrel_layout():
-    lay = layout_for(robots.load("kestrel"), 69.24)
-    assert lay.dim == 112 and len(set(lay.names())) == 112
+    lay = layout_for(robots.load("kestrel"), 72.28)
+    assert lay.dim == 118 and len(set(lay.names())) == 118
 
 
 def test_pack_values():

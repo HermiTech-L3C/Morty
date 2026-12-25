@@ -54,6 +54,9 @@ def gains(robot: str, joint: str) -> Tuple[float, float]:
             return 6.0, 0.12
         if "shoulder" in j:
             return 30.0, 0.8
+        # collarbone shrug: lifts the whole arm, about 6 N*m to hold it level
+        if "shrug" in j:
+            return 120.0, 4.0
         if "waist" in j:
             return 150.0, 6.0
         if "ankle" in j:

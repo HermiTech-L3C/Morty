@@ -25,4 +25,4 @@ def test_through_the_governor(name):
 
 def test_recorded_observations_have_the_layout_width():
     r = run("kestrel", 1.0, record=True, log=quiet)
-    assert r.observations.shape == (250, 112)
+    assert r.observations.shape == (250, 118)
