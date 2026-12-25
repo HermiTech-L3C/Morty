@@ -1,17 +1,72 @@
-# Bipedal Humanoid Control System: Kestrel and Morty
+<h1 align="center">Kestrel &amp; Morty</h1>
 
-___
-![Kestrel (left) and Morty (right) in their standing pose, rendered from models/](Images/kestrel-and-morty.png)
-___
+<p align="center">
+  <strong>HermiTech's bipedal humanoid control stack</strong><br>
+  One codebase for two robots: MuJoCo models, a capture-point balance controller,
+  learned control (PINN, Dreamer, RL) and an FPGA torque governor.
+</p>
 
-HermiTech's biped control stack, for two robots that share one codebase:
+<p align="center">
+  <img src="Images/kestrel-and-morty.png" alt="Kestrel (left) and Morty (right) in their standing pose, rendered from models/" width="720">
+</p>
 
-- **Kestrel**, the full-size successor (default): 1.75 m, 73.1 kg, 44 torque-controlled actuators
-  (RobStride RS03 / RS04 / RS06, Dynamixel at the neck and wrists), a leaning waist, collarbone shrugs, five-finger hands on tendon drives and an air-driven toe on
-  each foot, made from the 3D Builds CAD model and printed in pieces that fit a 220 x 220 x 250 mm bed.
-- **Morty**, the original: 16 body joints and two gripper slides, about 54 kg, run by the
-  i.MX 8M + Zynq mainboard in [`mother/`](mother/readme.md). Morty stays a supported robot, with the
-  same tests, simulator and FPGA governor as Kestrel.
+---
+
+## Overview
+
+| | **Kestrel** | **Morty** |
+|---|---|---|
+| Role | Full-size successor (default robot) | The original platform, still fully supported |
+| Height / mass (model) | 1.75 m / 73.1 kg | — / 54.2 kg |
+| Actuators | 44 torque-controlled | 18 (16 body joints, 2 gripper slides) |
+| Degrees of freedom | 12 leg, 2 toe, 2 waist, 2 neck, 14 arm, 12 hand | 10 leg, 6 arm, 2 hand |
+| Actuators by part | RobStride RS03 / RS04 / RS06, Dynamixel (neck, wrists), Actuonix PQ12-R tendon drives, air-driven toes | DRV8432 bridges behind the FPGA torque governor |
+| Hands | Five fingers, six tendon drives per forearm | One-axis slide grippers |
+| Compute | NVIDIA Jetson AGX Thor | NXP i.MX 8M Mini + Xilinx Zynq UltraScale+ + Coral Edge TPU |
+| Observation width | 118 | 60 |
+| Standing under shoves (sim) | No falls under Morty's full shoves, 8.0 cm worst capture-point margin | No falls, 5.7 cm worst margin |
+
+Every joint, range, torque limit and actuator part is listed in [docs/robots.md](docs/robots.md),
+generated from the models in [`models/`](models/README.md).
+
+## Kestrel
+
+Kestrel is designed in 3D Builds and printed in pieces that fit a 220 x 220 x 250 mm bed. Its
+smooth, sculpted shells cover the head, chest, back, torso sides, hips, legs and arms; the
+sim model in [`models/kestrel.xml`](models/kestrel.xml) takes every part's real geometry and mass
+from that CAD model.
+
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="Images/kestrel-front.png" alt="Kestrel CAD model, front view"></td>
+    <td align="center" width="33%"><img src="Images/kestrel-three-quarter.png" alt="Kestrel CAD model, three-quarter view with the shoulders and collarbones"></td>
+    <td align="center" width="33%"><img src="Images/kestrel-back-hips.png" alt="Kestrel CAD model, back shell, hip band and hip caps"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Front</sub></td>
+    <td align="center"><sub>Three-quarter: shoulders and collarbones</sub></td>
+    <td align="center"><sub>Back shell, hip band and hip caps</sub></td>
+  </tr>
+</table>
+
+**Highlights**
+
+- **Legs:** RobStride RS03 hip yaw, RS04 hip roll, hip pitch and knee (crank and push rod),
+  and a two-rod parallel ankle driven by two RS03s.
+- **Toes:** a hinged toe on each foot, driven by two 20 mm air cylinders from a compressor and
+  0.35 L tank in the chest.
+- **Torso:** a turning and leaning waist, with collarbone shrugs that lift each whole arm.
+- **Arms and hands:** RS04 shoulders, RS06 upper-arm yaw and elbows, two-axis Dynamixel wrists,
+  and five-finger hands on six tendon drives per forearm.
+- **Head:** a turning and nodding Dynamixel neck.
+
+## Morty
+
+Morty is the original biped: 16 body joints and two gripper slides, run by the i.MX 8M + Zynq
+mainboard in [`mother/`](mother/readme.md). It shares the same tests, simulator and FPGA
+governor as Kestrel. See [Morty's mainboard](#mortys-mainboard) below.
+
+## How it works
 
 A Physics-Informed Neural Network (PINN), a Dreamer world model and a reinforcement-learning
 agent turn sensor readings into joint torques; ROS carries the sensors and commands, and an FPGA
@@ -19,32 +74,22 @@ torque governor clamps every command before it reaches a motor. Every width in t
 observations and 18 torques for Morty, 118 and 42 for Kestrel) comes from the robot's model in
 [`models/`](models/README.md), so `--robot kestrel` or `--robot morty` is the only switch.
 
-| | Kestrel | Morty |
-|---|---|---|
-| Actuators | 44 | 18 |
-| Mass (model) | 73.1 kg | 54.2 kg |
-| Observation width | 118 | 60 |
-| Compute | NVIDIA Jetson AGX Thor | NXP i.MX 8M Mini + Xilinx Zynq UltraScale+ + Coral Edge TPU |
-| Hands | five fingers, six tendon drives per forearm | one-axis slide grippers |
-| Standing under shoves (sim) | no falls under Morty's full shoves, 7.9 cm worst margin | no falls, 5.7 cm worst margin |
+## Contents
 
-Every joint, range, torque limit and actuator part is listed in [docs/robots.md](docs/robots.md).
-
-## Table of Contents
-- [Pipeline](#pipeline)
-- [Directory Structure](#directory-structure)
-- [Setup](#setup)
+- [Control pipeline](#control-pipeline)
+- [Repository layout](#repository-layout)
+- [Getting started](#getting-started)
 - [Usage](#usage)
   - [Simulate](#simulate)
   - [Check the FPGA governor](#check-the-fpga-governor)
   - [Train](#train)
   - [Run on the robot](#run-on-the-robot)
 - [Tests](#tests)
-- [Detailed Descriptions](#detailed-descriptions)
+- [Components](#components)
 - [Tulpa versions](#tulpa-versions)
 - [Morty's mainboard](#mortys-mainboard)
 
-## Pipeline
+## Control pipeline
 
 ```
 sensors ──ROS──► rosnode.py ──observation frame──► tpu.py ──torques──► FPGA governor ──► motors
@@ -61,7 +106,7 @@ sensors ──ROS──► rosnode.py ──observation frame──► tpu.py �
    commands stop. Without an FPGA the same governor runs in software, bit for bit.
 4. The governed torques go back to ROS on `/control_signals` and `/joint_commands`.
 
-## Directory Structure
+## Repository layout
 
 | Path | What it is |
 |---|---|
@@ -76,8 +121,9 @@ sensors ──ROS──► rosnode.py ──observation frame──► tpu.py �
 | `tools/` | Generators (FPGA limits, docs tables, renders) and test stimulus |
 | `tests/` | pytest suite: profiles, protocol, ROS bridge, server, simulator, RTL |
 | `docs/robots.md` | Generated tables of both robots |
+| `Images/` | Renders, CAD views and board diagrams used in this README |
 
-## Setup
+## Getting started
 
 ```sh
 pip install -r requirements-dev.txt          # numpy, casadi, pyserial, tensorflow, mujoco, pytest
@@ -147,7 +193,7 @@ Tests skip what needs TensorFlow, MuJoCo, Icarus Verilog or Yosys when they aren
 
 When a model changes, run `python -m tools.gen_fpga_limits` and `python -m tools.robot_table`.
 
-## Detailed Descriptions
+## Components
 
 ### `robots/`
 
