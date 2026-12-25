@@ -1,4 +1,4 @@
-"""ROS bridge between the robot and the TPU control server (tpu.py), for Kestrel or Morty.
+"""ROS bridge between the robot and the TPU control server (tpu.py), for Kestrel.
 
 Subscribes to the robot's sensor topics, assembles the observation vector the TPU models were
 trained on (robots/observation.py), sends it to tpu.py as a checked frame and publishes the

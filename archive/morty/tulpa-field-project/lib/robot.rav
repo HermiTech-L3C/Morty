@@ -1,0 +1,152 @@
+# Morty Mk II's body model: joint layout and geometry, servo gains, state estimation and the
+# observation vector the learned policy sees.
+#
+# Actuators, in model (and controller) order — 24 torque motors, N·m:
+#    0-5   left leg   hip_z hip_x hip_y knee ankle_y ankle_x
+#    6-11  right leg  (same)
+#    12    waist_z    13 neck_z
+#    14-17 left arm   shoulder_y shoulder_x shoulder_z elbow
+#    18-21 right arm  (same)
+#    22-23 left_grip, right_grip (finger curl)
+
+import "std/lipm"
+import "std/walker"
+
+const N_ACT = 24
+const BODY_JOINTS = 22            # everything but the two grippers
+const LEFT_LEG = 0
+const RIGHT_LEG = 6
+const WAIST = 12
+const NECK = 13
+const LEFT_ARM = 14
+const RIGHT_ARM = 18
+const GRIPS = [22, 23]
+
+# Leg geometry (metres) — must match models/morty.xml (scripts/morty_model.py).
+const THIGH = 0.40
+const SHIN = 0.40
+const ANKLE_H = 0.07              # ankle axis above the sole
+const HIP_Y = 0.095               # hip joint, lateral offset from the pelvis origin
+const HIP_Z = -0.10               # hip joint, below the pelvis origin
+const FOOT_X_OFFSET = 0.035       # sole centre ahead of the ankle
+const FOOT_HALF_LEN = 0.115
+const FOOT_HALF_WID = 0.06
+const CONTACT_N = 5.0             # newtons before a foot counts as loaded
+
+# Observation: 22 joint offsets, 22 rates, 22 τ/limit, 2 foot loads, 2 grippers, 3 wrist
+# forces, roll, pitch, 2 gyro rates, capture-point margin, gait phase (sin, cos).
+const OBS_DIM = 80
+
+# Joint servo gains [kp N·m/rad, kd N·m·s/rad] by joint family. The legs are stiff position
+# servos (geared actuators with 0.6 kg·m² reflected inertia), which is what lets a 100 Hz loop
+# track walking trajectories. The light arm and waist joints get softer gains: at 100 Hz, stiffer
+# ones chatter bang-bang between their torque limits (the governor's slew flag shows it).
+fn gains(name) {
+    if name.contains("grip") { return [24.0, 1.0] }
+    if name.contains("neck") { return [120.0, 5.0] }
+    if name.contains("waist") { return [800.0, 30.0] }
+    if name.contains("shoulder") or name.contains("elbow") { return [250.0, 8.0] }
+    if name.contains("knee") { return [3600.0, 90.0] }
+    if name.contains("ankle") { return [2400.0, 60.0] }
+    if name.contains("hip_z") { return [1800.0, 50.0] }
+    [3600.0, 90.0]                                       # hip roll / pitch
+}
+
+# The PD law with physical units at the boundary — used by tests and docs; the 100 Hz loop
+# runs the same arithmetic on plain SI floats.
+fn joint_torque(kp: [N*m/rad], kd: [N*m*s/rad], q_ref: [rad], q: [rad], dq: [rad/s]) -> [N*m]
+    ensure not (q_ref == q and dq == 0) or result' == 0
+{ kp * (q_ref - q) - kd * dq }
+
+# Roll/pitch/yaw from a (w, x, y, z) quaternion.
+fn rpy(qt) {
+    let w = qt[0]; let x = qt[1]; let y = qt[2]; let z = qt[3]
+    let roll = atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y))
+    let sp = clamp(2 * (w * y - z * x), -1.0, 1.0)
+    let yaw = atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+    [roll, asin(sp), yaw]
+}
+
+struct Body {
+    info
+    names = []
+    qadr = []
+    vadr = []
+    limits = []
+    kp = []
+    kd = []
+    q_ref = []
+    weight: float = 0.0
+    fn init(self) {
+        for a in self.info.actuators {
+            self.names.push(a.name.replace("_motor", ""))
+            self.qadr.push(a.qposadr)
+            self.vadr.push(a.dofadr)
+            self.limits.push(a.ctrlrange[1])
+            let g = gains(a.name)
+            self.kp.push(g[0]); self.kd.push(g[1])
+        }
+        self.weight = self.info.total_mass * 9.81
+    }
+    fn n(self) { len(self.names) }
+    fn index(self, name) {
+        for i, n in enumerate(self.names) { if n == name { return i } }
+        error(f"Morty has no joint '{name}'")
+    }
+    fn capture_reference(self, o) { self.q_ref = self.qadr.map(|a| o.qpos[a]) }
+    # Hip joint position (world) for a leg, given the pelvis position and heading.
+    fn hip(self, side, pelvis, yaw) {
+        let sg = if side == "left" { 1.0 } else { -1.0 }
+        [pelvis[0] - sg * HIP_Y * sin(yaw), pelvis[1] + sg * HIP_Y * cos(yaw), pelvis[2] + HIP_Z]
+    }
+}
+
+# Everything the controllers need, derived from one co-sim observation.
+fn sense(body, o) {
+    let q = body.qadr.map(|a| o.qpos[a])
+    let dq = body.vadr.map(|a| o.qvel[a])
+    let tau = o.act_force
+    let att = rpy(o.root_quat)
+    let lf = o.bodies.left_foot
+    let rf = o.bodies.right_foot
+    let lyaw = walker.quat_yaw(o.sensors.left_foot_quat)
+    let ryaw = walker.quat_yaw(o.sensors.right_foot_quat)
+    let fl = o.contacts.get("left_foot", {force: 0.0, cop: lf}).force
+    let fr = o.contacts.get("right_foot", {force: 0.0, cop: rf}).force
+    let sole = |p, y| [p[0] + FOOT_X_OFFSET * cos(y), p[1] + FOOT_X_OFFSET * sin(y)]
+    let feet = []
+    if fl > CONTACT_N { feet.push(sole(lf, lyaw)) }
+    if fr > CONTACT_N { feet.push(sole(rf, ryaw)) }
+    if len(feet) == 0 { feet = [sole(lf, lyaw), sole(rf, ryaw)] }
+    let poly = lipm.support_polygon(feet, FOOT_HALF_LEN, FOOT_HALF_WID)
+    let centre = lipm.centroid(poly)
+    let z = max(0.3, o.com[2])
+    let xi = lipm.capture_xy(o.com, o.com_vel, z)
+    # measured ZMP: force-weighted centre of pressure of all ground contacts
+    let ftot = 0.0; let zx = 0.0; let zy = 0.0
+    for name, c in o.contacts { ftot += c.force; zx += c.force * c.cop[0]; zy += c.force * c.cop[1] }
+    let zmp = if ftot > 1.0 { [zx / ftot, zy / ftot] } else { centre }
+    {t: o.time, q: q, dq: dq, tau: tau, roll: att[0], pitch: att[1], yaw: att[2],
+     gyro: o.sensors.imu_gyro, com: o.com, com_vel: o.com_vel, z: z, pelvis: o.root_pos,
+     left_foot: lf, right_foot: rf, left_yaw: lyaw, right_yaw: ryaw,
+     centre: centre, poly: poly, xi: xi, zmp: zmp, margin: lipm.margin(xi, poly),
+     err: [xi[0] - centre[0], xi[1] - centre[1]], f_left: fl, f_right: fr,
+     grip: [o.qpos[body.qadr[GRIPS[0]]], o.qpos[body.qadr[GRIPS[1]]]], hand_force: o.sensors.right_hand_force,
+     fallen: o.com[2] < 0.55 or abs(att[0]) > 0.9 or abs(att[1]) > 0.9}
+}
+
+# 80 features, roughly unit scale. `phase` is the gait phase in [0, 1) (0 when standing).
+fn observation(body, s, phase = 0.0) {
+    let v = []
+    for i in 0..BODY_JOINTS { v.push(s.q[i] - body.q_ref[i]) }
+    for i in 0..BODY_JOINTS { v.push(s.dq[i] * 0.1) }
+    for i in 0..BODY_JOINTS { v.push(s.tau[i] / body.limits[i]) }
+    v.push(s.f_left / body.weight); v.push(s.f_right / body.weight)
+    v.push(s.grip[0]); v.push(s.grip[1])
+    for k in 0..3 { v.push(s.hand_force[k] / 50.0) }
+    v.push(s.roll); v.push(s.pitch); v.push(s.gyro[0] * 0.1); v.push(s.gyro[1] * 0.1)
+    v.push(s.margin * 10)
+    v.push(sin(TAU * phase)); v.push(cos(TAU * phase))
+    assert len(v) == OBS_DIM, f"observation has {len(v)} features"
+    v
+}

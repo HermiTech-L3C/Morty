@@ -1,8 +1,8 @@
-"""Bring-up for Kestrel or Morty: check the FPGA governor, start services, train, run ROS.
+"""Bring-up for Kestrel: check the FPGA governor, start services, train, run ROS.
 
-    python main.py --robot kestrel --check-fpga           # RTL vs Python governor, both robots' sizes
+    python main.py --robot kestrel --check-fpga           # RTL vs Python governor, sized for the robot
     python main.py --robot kestrel --train 500 --data obs.npy --save weights/kestrel
-    python main.py --robot morty --service morty-motors --micropython control_interface.py --ros
+    python main.py --robot kestrel --service kestrel-motors --ros
 
 Steps run in this order and only when asked for:
 
@@ -12,7 +12,7 @@ Steps run in this order and only when asked for:
   --micropython P  run a MicroPython control-interface script
   --train N        train the PINN and RL agent for N epochs on observations recorded with
                    ``python -m sim.run --record obs.npy`` (--data); needs TensorFlow
-  --ros            start the ROS bridge (mother/Software_Firmware/rosnode.py); start tpu.py first
+  --ros            start the ROS bridge (ros/rosnode.py); start tpu.py first
 
 With no step flags it prints the robot's profile.
 """
@@ -142,7 +142,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         train(a.robot, a.train, a.data, a.save)
     if a.ros:
         sys.argv = [sys.argv[0], f"_robot:={a.robot}"]
-        from mother.Software_Firmware.rosnode import main as ros_main
+        from ros.rosnode import main as ros_main
         ros_main()
     return 0 if ok else 1
 

@@ -1,6 +1,6 @@
 """MGP: the byte format between the control computer and the FPGA torque governor.
 
-The same protocol as the Tulpa port in .RAV IDE (``workspace/morty/fpga/protocol.rav``),
+The same protocol as the Tulpa port in .RAV IDE (Morty's ``fpga/protocol.rav``, archived in ``archive/morty/ravide-project/``),
 widened from Morty's 18 actuators to any robot profile:
 
     command  (2N+3 B): 0xA5 | seq | N x int16 LE torque [0.01 N*m] | crc8(seq..data)

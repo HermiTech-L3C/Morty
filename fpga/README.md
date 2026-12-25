@@ -1,13 +1,13 @@
 # FPGA Component Modules
 
-Verilog for the FPGA side of the control stack, for both Kestrel and Morty: the MGP torque
-governor that every motor command passes through, an 8N1 UART, and the original Morty CPU →
-UART → FPGA demo.
+Verilog for the FPGA side of the control stack, for Kestrel: the MGP torque governor that every
+motor command passes through, an 8N1 UART, and the original CPU → UART → FPGA demo from Morty,
+the first robot.
 
 ___
-![FPGAdiagram](../Images/IMG_1620.jpeg)
+![FPGAdiagram](../docs/images/fpga/fpga-diagram.jpeg)
 
-For FPGA design and development, see AMD's [Vivado and Vitis design suites](https://www.xilinx.com/products/design-tools.html), which cover design, simulation and implementation for Xilinx FPGAs (Morty's mainboard carries a Zynq UltraScale+).
+For FPGA design and development, see AMD's [Vivado and Vitis design suites](https://www.xilinx.com/products/design-tools.html), which cover design, simulation and implementation for Xilinx FPGAs (Morty's archived mainboard carried a Zynq UltraScale+).
 ___
 
 ## Torque governor
@@ -22,12 +22,12 @@ uart_rx ─► packet parser ─► clamp + slew limit (one joint per clock) ─
 |---|---|
 | `governor.v` | The governor core, sized by `N` and per-joint `LIMIT_LO` / `LIMIT_HI` / `SLEW` parameters |
 | `governor_kestrel.v` | Generated wrapper for Kestrel: 44 actuators, 91-byte commands |
-| `governor_morty.v` | Generated wrapper for Morty: 18 actuators, 39-byte commands |
 | `uart_rx.v`, `uart_tx.v` | 8N1 UART: two-flop synchroniser, mid-bit sampling, glitch rejection |
 | `sim/governor_tb.v` | Plays MGP packets from a file and records the responses |
 
-The wrappers are generated from the models: `python -m tools.gen_fpga_limits` (and
-`--check` to see whether they are current). Each lists its joints and limits at the top.
+The wrapper is generated from the model: `python -m tools.gen_fpga_limits` (and
+`--check` to see whether they are current). It lists its joints and limits at the top. Morty's wrapper is archived in
+`archive/morty/fpga/`.
 
 ### MGP packets
 
@@ -37,8 +37,8 @@ response (2N+4 bytes): 0x5A | seq | N x int16 LE governed torque  | flags | crc8
 flags: bit0 CRC error, bit1 torque clamped, bit2 slew limited, bit3 watchdog tripped
 ```
 
-CRC-8 uses polynomial 0x07 with initial value 0. For Morty (N = 18) these are the 39- and 40-byte
-packets of the Tulpa port in .RAV IDE. For each joint the governor clamps the request to
+CRC-8 uses polynomial 0x07 with initial value 0. For Kestrel (N = 44) these are 91- and 92-byte
+packets; Morty's (N = 18) were the 39- and 40-byte packets of his Tulpa port in .RAV IDE. For each joint the governor clamps the request to
 `[LIMIT_LO, LIMIT_HI]`, then limits the change from the last governed value to `SLEW` (one full
 limit, so a full-scale reversal takes two packets). A packet with a bad CRC changes nothing and is
 answered with the CRC flag. After `WD_LIMIT` clocks without a good packet every output goes to
@@ -73,15 +73,15 @@ framing-error flag and `error_flags[1]` is reserved.
 ## Running the testbenches
 
 ```sh
-python main.py --robot morty --check-fpga     # both testbenches, responses checked against Python
-python -m pytest tests/test_fpga.py           # the same for both robots, plus a Yosys synthesis check
+python main.py --check-fpga                   # both testbenches, responses checked against Python
+python -m pytest tests/test_fpga.py           # the same, plus a Yosys synthesis check
 ```
 
 or by hand:
 
 ```sh
 python -m tools.mgp_stimulus --robot kestrel --out /tmp/stim.hex --expect /tmp/expect.hex
-iverilog -g2012 -DROBOT=governor_kestrel -DN_JOINTS=35 -o /tmp/tb.vvp \
+iverilog -g2012 -DROBOT=governor_kestrel -DN_JOINTS=44 -o /tmp/tb.vvp \
     fpga/uart_rx.v fpga/uart_tx.v fpga/governor.v fpga/governor_kestrel.v fpga/sim/governor_tb.v
 vvp -n /tmp/tb.vvp +stim=/tmp/stim.hex +out=/tmp/rsp.hex && cmp /tmp/rsp.hex /tmp/expect.hex
 

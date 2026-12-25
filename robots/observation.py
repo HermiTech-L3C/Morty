@@ -11,8 +11,9 @@ Layout (all roughly unit scale), in this order:
     attitude      roll, pitch [rad], 0.1 * gyro x, 0.1 * gyro y           4
     balance       10 * capture-point margin [m]                           1
 
-Morty: 16 body joints and 2 grippers give 60 features, the width the original Morty PINN
-was built for and the same layout as the Tulpa port (``workspace/morty/lib/robot.rav``).
+Morty (archived in archive/morty/): 16 body joints and 2 grippers gave 60 features, the width the
+original Morty PINN was built for and the same layout as its Tulpa port
+(``archive/morty/ravide-project/lib/robot.rav``).
 Kestrel: 32 body joints and 12 finger drives give 118 features.
 """
 
@@ -103,4 +104,4 @@ def layout_for(profile: RobotProfile, mass: Optional[float] = None) -> Observati
 
 
 # Masses from the models (MuJoCo's compiled totals), for when MuJoCo isn't installed.
-NOMINAL_MASS: Dict[str, float] = {"kestrel": 73.12, "morty": 54.2}
+NOMINAL_MASS: Dict[str, float] = {"kestrel": 73.12, "morty": 54.2}   # morty: the archived model

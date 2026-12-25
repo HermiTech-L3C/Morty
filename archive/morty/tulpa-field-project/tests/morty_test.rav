@@ -1,0 +1,146 @@
+# Unit tests for Morty's pure logic — no simulator needed.
+#     tulpa test workspace/morty/tests/morty_test.rav      (or Test ▸ Run Tests in .RAV IDE)
+
+import "../fpga/protocol"
+import "../lib/robot"
+import "../lib/balance"
+import "../lib/gait"
+import "std/walker"
+import "std/lipm"
+import "std/frame"
+
+define_test!(mgp_roundtrip_and_crc, {
+    let gov = protocol.GovernorModel()
+    assert_eq!(protocol.N_JOINTS, robot.N_ACT)
+    assert_eq!(len(protocol.LIMITS), protocol.N_JOINTS)
+    let torques = range(protocol.N_JOINTS).map(|i| (i - 12) * 0.5)
+    let rsp = protocol.decode_response(gov.process(protocol.encode_command(5, torques)))
+    assert rsp != nil
+    assert_eq!(rsp.seq, 5)
+    assert_eq!(rsp.flags, 0)
+    assert_eq!(len(protocol.encode_command(5, torques)), protocol.CMD_LEN)
+    for i in 0..protocol.N_JOINTS { assert abs(rsp.torques[i] - torques[i]) < 0.006 }
+})
+
+define_test!(governor_clamps_and_flags, {
+    let gov = protocol.GovernorModel()
+    let r = protocol.decode_response(gov.process(protocol.encode_command(1, [999.0; protocol.N_JOINTS])))
+    assert r.flags & protocol.F_CLAMP != 0
+    for i in 0..protocol.N_JOINTS { assert r.counts[i] <= protocol.LIMITS[i] }
+    let bad = protocol.encode_command(2, [0.0; protocol.N_JOINTS])
+    bad[7] = bad[7] ^ 1
+    assert protocol.decode_response(gov.process(bad)).flags & protocol.F_CRC != 0
+})
+
+define_test!(governor_watchdog_zeroes_torque, {
+    let gov = protocol.GovernorModel()
+    gov.process(protocol.encode_command(1, [10.0; protocol.N_JOINTS]))
+    gov.trip()
+    let r = protocol.decode_response(gov.process(protocol.encode_command(2, [0.0; protocol.N_JOINTS])))
+    assert r.flags & protocol.F_WATCHDOG != 0
+    assert_eq!(r.counts.sum(), 0)
+})
+
+define_test!(joint_torque_units, {
+    let t = robot.joint_torque(400[N*m/rad], 20[N*m*s/rad], 0.1[rad], 0.0[rad], 0.0[rad/s])
+    assert abs(t.in("N*m") - 40.0) < 1e-9
+    let bad = unwrap_or_default!(robot.joint_torque(400, 20, 0.1, 0.0, 0.0), "rejected")
+    assert_eq!(bad, "rejected")
+})
+
+define_test!(attitude_from_quaternion, {
+    let a = robot.rpy([cos(0.1), sin(0.1), 0.0, 0.0])     # 0.2 rad roll
+    assert abs(a[0] - 0.2) < 1e-9
+    assert abs(a[1]) < 1e-9
+})
+
+fn fake_actuator(n) { {name: n + "_motor", qposadr: 0, dofadr: 0, ctrlrange: [-100, 100]} }
+
+define_test!(balance_steers_ankles_against_capture_error, {
+    let info = {total_mass: 50.0, actuators: ["left_ankle_y", "left_ankle_x", "left_hip_x"].map(fake_actuator)}
+    let body = robot.Body(info: info)
+    body.q_ref = [0.0, 0.0, 0.0]
+    let off = balance.Balance().offsets(body, {err: [0.05, 0.02]})
+    assert off[0] > 0            # falling forward → toes down
+    assert off[1] < 0            # falling left → press the left edge
+    assert off[2] > 0
+})
+
+define_test!(support_margin_signs, {
+    let poly = lipm.support_polygon([[0.0, 0.09], [0.0, -0.09]], 0.11, 0.06)
+    assert lipm.margin([0.0, 0.0], poly) > 0.1
+    assert lipm.margin([0.3, 0.0], poly) < 0
+})
+
+define_test!(frame_resyncs_after_noise, {
+    let d = frame.Decoder()
+    let f = d.feed([3, 1, 4] + frame.encode([0, 1, 2], type: 9) + [7, 7])
+    assert_eq!(len(f), 1)
+    assert_eq!(f[0].payload, [0, 1, 2])
+})
+
+define_test!(balance_works_in_the_heading_frame, {
+    let info = {total_mass: 50.0, actuators: ["left_ankle_y", "left_ankle_x", "left_hip_x"].map(fake_actuator)}
+    let body = robot.Body(info: info)
+    body.q_ref = [0.0, 0.0, 0.0]
+    # facing backwards (yaw π): a capture point behind in world x is ahead of the robot
+    let off = balance.Balance().offsets(body, {err: [-0.05, 0.0], yaw: PI})
+    assert off[0] > 0
+})
+
+fn mk2_actuators() {
+    let legs = ["hip_z", "hip_x", "hip_y", "knee", "ankle_y", "ankle_x"]
+    let arms = ["shoulder_y", "shoulder_x", "shoulder_z", "elbow"]
+    let names = legs.map(|j| "left_" + j) + legs.map(|j| "right_" + j) + ["waist_z", "neck_z"]
+              + arms.map(|j| "left_" + j) + arms.map(|j| "right_" + j) + ["left_grip", "right_grip"]
+    names.map(fake_actuator)
+}
+
+# The stand keyframe of models/morty.xml: knees bent 0.5 rad, feet flat under the hips.
+fn stand_q() {
+    let leg = [0.0, 0.0, -0.25, 0.5, -0.25, 0.0]
+    leg + leg + [0.0, 0.0] + [0.1, 0.12, 0.0, -0.35] + [0.1, -0.12, 0.0, -0.35] + [0.0, 0.0]
+}
+
+define_test!(leg_ik_reproduces_the_stand_keyframe, {
+    let q = stand_q()
+    for side in [["left", 0, 1.0], ["right", 6, -1.0]] {
+        let hipo = [0.0, side[2] * robot.HIP_Y, robot.HIP_Z]
+        let ankle = walker.leg_fk(hipo, q[side[1]..side[1] + 6], robot.THIGH, robot.SHIN)
+        let sol = walker.leg_ik(hipo, 0.0, ankle, 0.0, robot.THIGH, robot.SHIN)
+        for k in 0..6 { assert abs(sol[k] - q[side[1] + k]) < 1e-9, f"{side[0]} joint {k}: {sol[k]}" }
+    }
+})
+
+define_test!(walk_controller_plans_and_targets, {
+    let body = robot.Body(info: {total_mass: 52.9, actuators: mk2_actuators()})
+    assert_eq!(body.n(), robot.N_ACT)
+    body.q_ref = stand_q()
+    let w = gait.WalkController(body: body)
+    let lf = [0.0, robot.HIP_Y, robot.ANKLE_H]
+    let rf = [0.0, -robot.HIP_Y, robot.ANKLE_H]
+    let s = {t: 0.0, com: [0.016, 0.0, 0.918], pelvis: [0.0, 0.0, 0.9456], left_foot: lf, right_foot: rf,
+             left_yaw: 0.0, right_yaw: 0.0, roll: 0.0, q: stand_q(), dq: [0.0; robot.N_ACT],
+             f_left: 260.0, f_right: 260.0}
+    w.start(s, 6)
+    assert w.walking()
+    assert_eq!(len(w.walk.steps), 6)
+    assert_eq!(w.walk.steps[-1].pos[0], w.walk.steps[-2].pos[0])      # last step closes the feet
+    let tg = w.targets(s)
+    assert_eq!(len(tg.q), robot.N_ACT)
+    assert abs(tg.q[3] - 0.5) < 0.02                                 # starts from the stand pose
+    s.t = 1.0
+    assert w.targets(s).q[3] > 0.6                                   # then crouches: knees bend more
+    let tau = w.torques(s, tg.q)
+    assert_eq!(len(tau), robot.N_ACT)
+    for i in 0..robot.N_ACT { assert abs(tau[i]) <= body.limits[i] }
+    assert tau[3] < 0                                                # knees hold the body up
+})
+
+define_test!(observation_is_80_wide, {
+    let body = robot.Body(info: {total_mass: 52.9, actuators: mk2_actuators()})
+    body.q_ref = stand_q()
+    let s = {q: stand_q(), dq: [0.0; robot.N_ACT], tau: [0.0; robot.N_ACT], f_left: 1.0, f_right: 1.0,
+             grip: [0.0, 0.0], hand_force: [0.0, 0.0, 0.0], roll: 0.0, pitch: 0.0, gyro: [0.0, 0.0, 0.0], margin: 0.1}
+    assert_eq!(len(robot.observation(body, s, 0.25)), robot.OBS_DIM)
+})

@@ -30,7 +30,7 @@ def test_frames_survive_split_writes():
 
 
 def test_software_governor_link():
-    p = robots.load("morty")
+    p = robots.load("kestrel")
     link = GovernorLink(p)
     torques, flags = link.exchange([500.0] * p.n_actuators)
     assert torques == pytest.approx([a.ctrl_hi for a in p.actuators]) and flags

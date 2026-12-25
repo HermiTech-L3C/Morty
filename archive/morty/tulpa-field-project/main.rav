@@ -1,0 +1,223 @@
+# MORTY Mk II — bipedal humanoid control in Tulpa.
+#
+# Run from Tulpa Field (Library ▸ Morty), .RAV IDE (Run ▸ Run in Simulator, model
+# models/morty.xml) or headless:
+#     python -m tulpa_bridge run workspace/morty/main.rav --model models/morty.xml -- 20 [mode] [flags]
+#
+#   20      seconds of simulated time
+#   mode    walk  (default) walk forward with std/walker, then stop and stand
+#           turn  walk a curve to the left
+#           push  stand in place and recover from scripted shoves (capture-point balance)
+#   flags   hard    more steps (walk/turn) or shoves beyond the baseline's limits (push)
+#           policy  add the trained PPO residual        nogov  bypass the FPGA torque governor
+#
+# Pipeline per 10 ms control tick (100 Hz; physics at 500 Hz):
+#   sense → walking: footsteps → ZMP preview → swing + leg IK → joint servos + gravity feed-forward
+#         → standing: capture-point balance PD           (→ optional PPO residual)
+#         → MGP packet → FPGA torque governor (clamp, slew, watchdog) → motors
+# alongside an online physics-informed COM model that forecasts falls 0.3 s ahead, a ROS-style
+# topic bus, safety envelopes and a behaviour state machine.
+
+import "std/topics"
+import "lib/robot"
+import "lib/balance"
+import "lib/gait"
+import "lib/pinn"
+import "lib/link"
+import "lib/policy"
+
+const DT = 0.01                  # control period (s)
+const SUBSTEPS = 5               # physics steps per control tick
+let duration = if len(ARGS) > 0 { float(ARGS[0]) } else { 20.0 }
+let mode = if "push" in ARGS or "balance" in ARGS { "push" } else if "turn" in ARGS { "turn" } else { "walk" }
+let use_policy = "policy" in ARGS
+let bypass_governor = "nogov" in ARGS
+
+let sim = cosim::connect()
+let info = sim.info()
+let body = robot.Body(info: info)
+let ctl = balance.Balance()
+let walk = gait.WalkController(body: body)
+let model = pinn.Pinn()
+let gov = link.GovernorLink()
+let bus = topics.Bus()
+let pol = nil
+if use_policy {
+    pol = policy.ResidualPolicy()
+    try { pol.load("weights/morty"); print("loaded learned residual policy") }
+    catch e { print("no trained policy yet (run train.rav) — using the model-based controllers"); pol = nil }
+}
+
+let o = sim.reset("stand")
+body.capture_reference(o)
+let stand_ref = body.q_ref.copy()
+let s = robot.sense(body, o)
+print(f"MORTY Mk II online: {body.n()} actuators, {len(info.sensors)} sensors, {info.total_mass:.1f} kg, mode={mode}, governor backend={gov.stats().backend}")
+
+# ---------------------------------------------------------------- walking plan
+let step_time = walk.gait.step_time
+let velocity = if mode == "turn" { [0.16, 0.0, 0.18] } else { nil }
+let n_steps = max(2, min(if "hard" in ARGS { 60 } else { 40 }, int((duration - 3.0) / step_time)))
+let steps_left = n_steps
+let distance = 0.0                 # path length walked (m)
+let last_com = [s.com[0], s.com[1]]
+
+# ---------------------------------------------------------------- behaviour
+let falls = 0
+let sim_elapsed = 0.0
+let warnings = 0
+let walks = 0
+machine Brain {
+    on estop => Fallen { print("E-STOP") }
+    state Standing {
+        enter { ctl.stiffness = 1.0 }
+        on walk => Walking
+        on wobble(m) if m < 0.0 => Bracing { warnings += 1 }
+        on fall => Fallen
+    }
+    state Walking {
+        enter { walks += 1; walk.start(s, steps_left, velocity)
+                print(f"t={sim_elapsed + s.t:5.2f}s  walking {steps_left} steps") }
+        exit { body.q_ref = walk.targets_hold }
+        on arrive => Standing {
+            steps_left = 0
+            print(f"t={sim_elapsed + s.t:5.2f}s  arrived: {distance:.2f} m walked")
+        }
+        on fall => Fallen
+    }
+    state Bracing {
+        enter { ctl.brace() }
+        exit { ctl.relax() }
+        on steady => Standing
+        on fall => Fallen
+    }
+    state Fallen {
+        enter { falls += 1; ctl.stiffness = 0.0; print(f"t={sim_elapsed + s.t:5.2f}s  FALL (margin {s.margin * 100:.1f} cm)"); tlm::event("fall", {t: s.t}) }
+        on get_up => Standing
+    }
+}
+let brain = Brain()
+
+# Safety envelopes, checked after every assignment / device call / transition.
+always not s.fallen or brain.is("Fallen") else { brain.fall() }
+always s.com[2] < 1.2 else { brain.estop() }          # launched into the air = sensor fault
+
+# ROS-style topics
+let js_count = 0
+bus.subscribe("/joint_states", |m| { js_count += 1 })
+let push_log = []
+bus.subscribe("/disturbance", |m| push_log.push(m))
+let steps_log = []
+bus.subscribe("/footstep", |m| steps_log.push(m))
+
+# Scripted shoves on the pelvis (push mode): [time s, force N (x, y, z), duration s]
+let pushes = []
+if mode == "push" {
+    pushes = [[2.0, [90.0, 0.0, 0.0], 0.2], [4.5, [0.0, -130.0, 0.0], 0.2], [7.0, [-80.0, 60.0, 0.0], 0.2]]
+    if "hard" in ARGS { pushes.push([10.0, [150.0, 0.0, 0.0], 0.2]); pushes.push([13.0, [0.0, 220.0, 0.0], 0.2]) }
+} else {
+    brain.walk()
+}
+let active_push = nil
+
+# ---------------------------------------------------------------- control loop
+let ticks = int(duration / DT)
+let fallen_since = nil
+let min_margin = 1.0
+let last_support = "double"
+let t_wall = millis()
+for k in 0..ticks {
+    s = robot.sense(body, o)
+    let tt = sim_elapsed + s.t        # mission time (sim time restarts after a fall reset)
+    if brain.is("Walking") { distance += sqrt((s.com[0] - last_com[0]) ** 2 + (s.com[1] - last_com[1]) ** 2) }
+    last_com = [s.com[0], s.com[1]]
+    model.observe(s)
+    if k % 5 == 0 { model.train(1, 64) }
+
+    # disturbances
+    for p in pushes {
+        if abs(tt - p[0]) < DT / 2 {
+            sim.apply_force("pelvis", p[1]); active_push = s.t + p[2]
+            bus.publish("/disturbance", {t: tt, force: p[1]})
+            print(f"t={tt:5.2f}s  push {p[1]} N")
+        }
+    }
+    if active_push != nil and s.t >= active_push { sim.apply_force("pelvis", [0.0, 0.0, 0.0]); active_push = nil }
+
+    # behaviour + prediction
+    let forecast = if model.steps > 200 { model.forecast(s) } else { s.margin }
+    if brain.is("Walking") and not walk.walking() { brain.arrive() }
+    if not brain.is("Fallen") {
+        # brace when the PINN forecasts the capture point leaving the feet and the margin is already thin
+        if forecast < -0.01 and s.margin < 0.03 and brain.is("Standing") { brain.wobble(forecast) }
+        if forecast > 0.03 and s.margin > 0.03 and brain.is("Bracing") { brain.steady() }
+    } elif fallen_since == nil { fallen_since = s.t }
+    if fallen_since != nil and s.t - fallen_since > 1.0 {
+        sim_elapsed += s.t
+        o = sim.reset("stand"); s = robot.sense(body, o); fallen_since = nil
+        body.q_ref = stand_ref.copy()
+        brain.get_up()
+        if mode != "push" and steps_left > 0 { brain.walk() }
+        continue
+    }
+
+    # control
+    let phase = if brain.is("Walking") { walk.phase() } else { 0.0 }
+    let residual = nil
+    if pol != nil and not brain.is("Fallen") {
+        residual = pol.act(pol.normalize(robot.observation(body, s, phase), false), true).residual
+    }
+    let cmd = nil
+    if brain.is("Fallen") {
+        cmd = ctl.limp(body, s)
+    } elif brain.is("Walking") {
+        let tg = walk.targets(s)
+        walk.targets_hold = tg.q
+        cmd = walk.torques(s, tg.q, residual)
+        let sup = tg.ref.support
+        if sup != last_support and sup != "double" {
+            let sw = if sup == "left" { "right" } else { "left" }
+            bus.publish("/footstep", {t: tt, foot: sw, target: tg.ref.feet[sw]})
+            steps_left = max(0, steps_left - 1)
+        }
+        last_support = sup
+        if k % 4 == 0 {
+            tlm::plot("zmp_ref_x", tg.ref.zmp[0], tt); tlm::plot("zmp_ref_y", tg.ref.zmp[1], tt)
+            tlm::plot("com_ref_y", tg.ref.com[1], tt); tlm::plot("com_y", s.com[1], tt)
+            tlm::plot("swing_phase", phase, tt)
+        }
+    } else {
+        cmd = ctl.torques(body, s, residual, 0.0)
+    }
+    let governed = if bypass_governor { {torques: cmd} } else { gov.exchange(cmd, s.t) }
+    o = sim.step(governed.torques, SUBSTEPS)
+
+    min_margin = min(min_margin, s.margin)
+    bus.publish("/joint_states", topics.JointState(body.names, s.q, s.dq, s.tau))
+    if k % 4 == 0 {
+        tlm::plot("com_x", s.com[0], tt)
+        tlm::plot("com_z", s.com[2], tt)
+        tlm::plot("cp_margin", s.margin, tt)
+        tlm::plot("cp_forecast", forecast, tt)
+        tlm::plot("pitch_deg", degrees(s.pitch), tt)
+        tlm::plot("roll_deg", degrees(s.roll), tt)
+        tlm::plot("pinn_loss", model.last_loss[0], tt)
+    }
+    if k % 100 == 0 {
+        tlm::status(f"t={tt:.1f}s  {brain.state}  x={s.com[0]:.2f} m  margin={s.margin * 100:.1f} cm")
+    }
+}
+
+let wall = (millis() - t_wall) / 1000.0
+sim_elapsed += s.t
+print(f"\nsimulated {sim_elapsed:.2f} s in {wall:.2f} s wall ({sim_elapsed / wall:.1f}× real time)")
+if mode == "push" {
+    print(f"falls: {falls}   brace warnings: {warnings}   worst capture-point margin: {min_margin * 100:.1f} cm")
+} else {
+    print(f"walked {distance:.2f} m in {len(steps_log)} steps ({distance / max(sim_elapsed, 1e-9):.2f} m/s average)   falls: {falls}")
+}
+print(f"PINN: {model.steps} updates, data MSE {model.last_loss[0]:.4f}, physics MSE {model.last_loss[1]:.4f}")
+print(f"governor link: {gov.stats()}")
+print(f"topics: {bus.stats().map(|t| t.topic + '=' + str(t.messages)).join('  ')}")
+print("behaviour history:", brain.history.join(" → "))
+sim.close()

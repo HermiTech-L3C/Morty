@@ -1,4 +1,7 @@
-"""HermiTech biped profiles: Kestrel (the full-size successor) and Morty (the original).
+"""HermiTech biped profiles: Kestrel, the full-size printable humanoid.
+
+Morty, the original biped, is archived in archive/morty/ with its model; drop a model into
+models/ and it becomes a robot here again.
 
     >>> import robots
     >>> k = robots.load("kestrel")
@@ -45,10 +48,6 @@ KESTREL_HARDWARE: Dict[str, str] = {
     "thumb": "Actuonix PQ12-R tendon drive",
 }
 
-MORTY_HARDWARE: Dict[str, str] = {
-    "": "motor on a TI DRV8432 driver (mainboard)",
-}
-
 _SPECS = {
     "kestrel": dict(
         hardware=KESTREL_HARDWARE,
@@ -63,15 +62,6 @@ _SPECS = {
             "hands": "five fingers, six Actuonix PQ12-R tendon drives per forearm",
             "toes": "hinged toe, two 20 mm air cylinders, compressor and 0.35 L tank in the chest",
             "print bed": "220 x 220 x 250 mm (Ender-3 class)",
-        }),
-    "morty": dict(
-        hardware=MORTY_HARDWARE,
-        summary=("The original HermiTech biped: 16 body joints (5 per leg, 3 per arm) and two "
-                 "gripper slides, about 54 kg, run by the i.MX 8M + Zynq mainboard in mother/."),
-        notes={
-            "compute": "NXP i.MX 8M Mini + Xilinx Zynq UltraScale+ + Coral Edge TPU (mother/)",
-            "actuator bus": "UART to the FPGA torque governor, DRV8432 bridges",
-            "hands": "one-axis slide grippers",
         }),
 }
 

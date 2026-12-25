@@ -9,4 +9,4 @@ mujoco
 
 # Optional, on the robot
 # pynq           # FPGA DMA offload of the PINN's middle layer ($MORTY_BITSTREAM)
-# ROS 1 (rospy, sensor_msgs, geometry_msgs, std_msgs) for mother/Software_Firmware/rosnode.py
+# ROS 1 (rospy, sensor_msgs, geometry_msgs, std_msgs) for ros/rosnode.py

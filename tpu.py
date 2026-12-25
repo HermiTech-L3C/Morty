@@ -1,4 +1,4 @@
-"""TPU-side control server for Kestrel and Morty.
+"""TPU-side control server for Kestrel.
 
 Receives observation frames from the ROS node, turns them into joint torques and sends back
 what the FPGA torque governor lets through:
@@ -9,7 +9,6 @@ what the FPGA torque governor lets through:
 Every width comes from the robot profile (robots/), so one script serves both robots:
 
     python tpu.py --robot kestrel                   # 118 observations in, 44 torques out
-    python tpu.py --robot morty --fpga /dev/ttyUSB0 # 60 in, 18 out, real FPGA governor
 
 Without --fpga the bit-exact software governor (robots.mgp.GovernorModel) does the clamping.
 The learning models need TensorFlow; the server, optimiser and governor link do not.

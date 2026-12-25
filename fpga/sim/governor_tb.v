@@ -2,19 +2,19 @@
 // line and writes every response byte the governor sends back, for tests/test_fpga.py to compare
 // with robots.mgp.GovernorModel. Run by hand:
 //
-//   python -m tools.mgp_stimulus --robot morty --out /tmp/stim.hex
-//   iverilog -g2012 -DROBOT=governor_morty -DN_JOINTS=18 -o /tmp/tb.vvp \
-//       fpga/uart_rx.v fpga/uart_tx.v fpga/governor.v fpga/governor_morty.v fpga/sim/governor_tb.v
+//   python -m tools.mgp_stimulus --robot kestrel --out /tmp/stim.hex
+//   iverilog -g2012 -DROBOT=governor_kestrel -DN_JOINTS=44 -o /tmp/tb.vvp \
+//       fpga/uart_rx.v fpga/uart_tx.v fpga/governor.v fpga/governor_kestrel.v fpga/sim/governor_tb.v
 //   vvp /tmp/tb.vvp +stim=/tmp/stim.hex +out=/tmp/rsp.hex
 //
 // Stimulus format (hex, one value per line): packet count, then for each packet a header word
 // (bit 15: idle long enough to trip the watchdog first, bits 11:0: length) and its bytes.
 `timescale 1ns/1ps
 `ifndef ROBOT
-`define ROBOT governor_morty
+`define ROBOT governor_kestrel
 `endif
 `ifndef N_JOINTS
-`define N_JOINTS 18
+`define N_JOINTS 44
 `endif
 
 module governor_tb;

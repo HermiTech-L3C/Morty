@@ -20,7 +20,7 @@ needs_tf = pytest.mark.skipif(tpu.tf is None, reason="needs TensorFlow")
 
 
 @needs_tf
-@pytest.mark.parametrize("name,obs,act", [("kestrel", 118, 44), ("morty", 60, 18)])
+@pytest.mark.parametrize("name,obs,act", [("kestrel", 118, 44)])
 def test_models_are_sized_by_the_profile(name, obs, act):
     p = robots.load(name)
     pinn, dreamer, agent, opt_p, opt_r = tpu.build_models(p, obs)
@@ -33,7 +33,7 @@ def test_models_are_sized_by_the_profile(name, obs, act):
 
 @needs_tf
 def test_server_round_trip():
-    srv = tpu.ControlServer("morty")
+    srv = tpu.ControlServer("kestrel")
     port = _free_port()
     t = threading.Thread(target=srv.serve, args=("127.0.0.1", port), daemon=True)
     t.start()
@@ -43,11 +43,11 @@ def test_server_round_trip():
             break
         except OSError:
             threading.Event().wait(0.1)
-    send_frame(c, KIND_HELLO, [18, 60])
+    send_frame(c, KIND_HELLO, [44, 118])
     for _ in range(3):
-        send_frame(c, KIND_OBS, [0.0] * 60)
-        _, torques = recv_frame(c, KIND_TORQUE, 18)
-        lo, hi = robots.load("morty").torque_limits()
+        send_frame(c, KIND_OBS, [0.0] * 118)
+        _, torques = recv_frame(c, KIND_TORQUE, 44)
+        lo, hi = robots.load("kestrel").torque_limits()
         assert all(l - 0.01 <= v <= h + 0.01 for v, l, h in zip(torques, lo, hi))
     c.close()
     t.join(timeout=10)

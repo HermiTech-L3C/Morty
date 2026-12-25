@@ -1,0 +1,104 @@
+# Morty's walking controller, built on std/walker.
+#
+#   footstep plan ─► ZMP reference ─► preview control ─► COM reference
+#                                                           │
+#   swing trajectories ─► foot targets ──► 6-DoF leg IK ◄───┘ (pelvis = COM − measured offset)
+#                                              │
+#   joint PD servos + gravity feed-forward (−Jᵀ·f from measured foot loads) ─► torques
+#
+# Stabilisers: the pelvis walks 6 cm lower than standing height so the knees never lock straight
+# (near-straight knees are a kinematic singularity), and both hip-roll joints lean against
+# measured trunk roll. Arms swing opposite the legs.
+
+import "std/walker"
+import "robot"
+
+const LEGS = [["left", robot.LEFT_LEG], ["right", robot.RIGHT_LEG]]
+
+struct WalkController {
+    body
+    gait = nil
+    walk = nil
+    crouch: float = 0.06            # m the pelvis lowers while walking
+    crouch_time: float = 0.8        # s to lower it
+    roll_gain: float = 0.5          # rad of hip roll per rad of trunk roll
+    arm_swing: float = 0.5          # rad of shoulder pitch per metre of opposite-foot lead
+    stand_height: float = 0.0
+    com_offset = [0.0, 0.0]         # COM − pelvis at the start (pelvis frame, horizontal)
+    t0: float = 0.0
+    yaw_correct: bool = true
+    targets_hold = []               # the last joint targets (main.rav holds them when it stops)
+    fn init(self) {
+        if self.gait == nil {
+            self.gait = walker.Gait(step_time: 0.6, double_support: 0.15, swing_height: 0.06,
+                                    stride: 0.12, sole_offset: robot.FOOT_X_OFFSET)
+        }
+    }
+    fn walking(self) { self.walk != nil and not self.walk.done }
+    # Plan `n` steps at `velocity` [vx m/s, vy m/s, wz rad/s] (nil: the gait's stride straight
+    # ahead) from the robot's current stance `s` (robot.sense).
+    fn start(self, s, n, velocity = nil, delay = 1.0) {
+        let yaw = (s.left_yaw + s.right_yaw) / 2
+        let dx = s.com[0] - s.pelvis[0]; let dy = s.com[1] - s.pelvis[1]
+        self.com_offset = [dx * cos(yaw) + dy * sin(yaw), -dx * sin(yaw) + dy * cos(yaw)]
+        if self.stand_height == 0.0 { self.stand_height = s.pelvis[2] }
+        self.walk = walker.Walker(gait: self.gait, z_c: s.com[2], dt: 0.01,
+                                  ankle_height: robot.ANKLE_H)
+        let feet = {left: [s.left_foot[0], s.left_foot[1]], right: [s.right_foot[0], s.right_foot[1]],
+                    left_yaw: s.left_yaw, right_yaw: s.right_yaw}
+        self.walk.start(feet, [s.com[0], s.com[1]], n, velocity, delay)
+        self.t0 = s.t
+    }
+    fn phase(self) { if self.walk == nil { 0.0 } else { self.walk.last.get("phase", 0.0) } }
+    # Joint targets (rad, model order) for this tick, plus the walker's reference.
+    fn targets(self, s) {
+        let ref = self.walk.update()
+        let body = self.body
+        let q = body.q_ref.copy()
+        let yaw = ref.heading
+        let off = self.com_offset
+        let h = self.stand_height - self.crouch * min(1.0, (s.t - self.t0) / self.crouch_time)
+        let pelvis = [ref.com[0] - (off[0] * cos(yaw) - off[1] * sin(yaw)),
+                      ref.com[1] - (off[0] * sin(yaw) + off[1] * cos(yaw)), h]
+        for leg in LEGS {
+            let side = leg[0]; let base = leg[1]
+            let f = ref.feet[side]
+            # a planted foot is solved at the yaw it really has, so the pelvis turns back onto the
+            # planned heading if the foot slipped
+            let fyaw = f[3]
+            if f[2] <= robot.ANKLE_H + 1e-4 and self.yaw_correct { fyaw = f[3] + walker.wrap(s[side + "_yaw"] - f[3]) }
+            let a = walker.leg_ik(body.hip(side, pelvis, yaw), yaw, [f[0], f[1], f[2]], fyaw,
+                                  robot.THIGH, robot.SHIN)
+            for k in 0..6 { q[base + k] = a[k] }
+            q[base + 1] -= self.roll_gain * s.roll
+        }
+        # arms swing against the opposite leg
+        let lead = |side| {
+            let f = ref.feet[side]
+            (f[0] - pelvis[0]) * cos(yaw) + (f[1] - pelvis[1]) * sin(yaw)
+        }
+        q[robot.LEFT_ARM] -= self.arm_swing * lead("right")
+        q[robot.RIGHT_ARM] -= self.arm_swing * lead("left")
+        {q: q, ref: ref, pelvis: pelvis}
+    }
+    # Torques (N·m, model order): PD to `q_target` plus gravity feed-forward on loaded legs.
+    fn torques(self, s, q_target, residual = nil) {
+        let body = self.body
+        let out = []
+        for i in 0..body.n() {
+            let target = q_target[i]
+            if residual != nil and i < len(residual) { target += residual[i] }
+            out.push(body.kp[i] * (target - s.q[i]) - body.kd[i] * s.dq[i])
+        }
+        for leg in LEGS {
+            let side = leg[0]; let base = leg[1]
+            let fz = s["f_" + side]
+            if fz <= 0.0 { continue }
+            let sg = if side == "left" { 1.0 } else { -1.0 }
+            let ff = walker.support_torques([0.0, sg * robot.HIP_Y, robot.HIP_Z], s.q[base..base + 6],
+                                            [0.0, 0.0, fz], robot.THIGH, robot.SHIN)
+            for k in 0..6 { out[base + k] += ff[k] }
+        }
+        range(body.n()).map(|i| clamp(out[i], -body.limits[i], body.limits[i]))
+    }
+}

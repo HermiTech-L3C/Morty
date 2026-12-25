@@ -12,12 +12,7 @@ def test_kestrel_stands_through_full_shoves_and_grasps():
     assert r.falls == 0 and r.min_margin > 0.03
 
 
-def test_morty_stands_through_its_shoves():
-    r = run("morty", 15.0, log=quiet)
-    assert r.falls == 0 and r.min_margin > 0.02
-
-
-@pytest.mark.parametrize("name", ["kestrel", "morty"])
+@pytest.mark.parametrize("name", ["kestrel"])
 def test_through_the_governor(name):
     r = run(name, 8.0, strong=True, governor=True, log=quiet)
     assert r.falls == 0 and "crc" not in r.governor_flags and "clamp" not in r.governor_flags

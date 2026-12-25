@@ -5,8 +5,8 @@ import pytest
 import robots
 
 
-def test_both_robots_available_kestrel_first():
-    assert robots.available() == ["kestrel", "morty"]
+def test_kestrel_is_the_robot():
+    assert robots.available() == ["kestrel"]
     assert robots.DEFAULT_ROBOT == "kestrel"
 
 
@@ -26,22 +26,15 @@ def test_kestrel_profile():
     assert all(a.hardware for a in k.actuators)
 
 
-def test_morty_profile():
-    m = robots.load("morty")
-    assert m.n_actuators == 18
-    assert len(m.body_actuators) == 16 and [a.joint for a in m.hand_actuators] == ["left_grip", "right_grip"]
-    assert m.actuators[m.index("left_grip")].unit == "N"
-    assert m.stand_height == pytest.approx(0.93)
-
-
-def test_shared_joint_names():
-    """Kestrel keeps Morty's joint names wherever the joint exists on both robots."""
-    k, m = robots.load("kestrel"), robots.load("morty")
+def test_kestrel_keeps_morty_s_joint_names():
+    """Kestrel keeps the joint names of Morty (archived) wherever the joint exists on both."""
+    import os
+    m = robots.load_profile(os.path.join(robots.profile.REPO_ROOT, "archive", "morty", "models", "morty.xml"))
     shared = set(m.joint_names) - {"left_grip", "right_grip"}
-    assert shared <= set(k.joint_names)
+    assert shared <= set(robots.load("kestrel").joint_names)
 
 
-@pytest.mark.parametrize("name", ["kestrel", "morty"])
+@pytest.mark.parametrize("name", ["kestrel"])
 def test_normalise_round_trip(name):
     p = robots.load(name)
     lo, hi = p.torque_limits()
@@ -54,7 +47,7 @@ def test_normalise_round_trip(name):
         p.denormalize([0.0])
 
 
-@pytest.mark.parametrize("name", ["kestrel", "morty"])
+@pytest.mark.parametrize("name", ["kestrel"])
 def test_profile_matches_mujoco(name):
     mujoco = pytest.importorskip("mujoco")
     import numpy as np

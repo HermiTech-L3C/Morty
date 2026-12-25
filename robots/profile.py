@@ -6,8 +6,8 @@ the sensor layout and which joints are legs, arms, hands or toes. Profiles are p
 the standard library only, so the ROS node, the TPU server and the FPGA tools can use them
 without MuJoCo installed. When MuJoCo is installed, :func:`mujoco_mass` gives the exact mass.
 
-Both robots share one naming scheme (Kestrel keeps Morty's joint names wherever a joint exists
-on both), so the same code serves Morty and Kestrel.
+Kestrel keeps the joint names of Morty, its archived predecessor, wherever a joint exists on
+both, so the same code serves any model in models/.
 """
 
 from __future__ import annotations
@@ -74,8 +74,8 @@ class Sensor:
 
 @dataclass
 class RobotProfile:
-    name: str                       # "kestrel" or "morty"
-    title: str                      # "Kestrel" or "Morty"
+    name: str                       # "kestrel"
+    title: str                      # "Kestrel"
     model_path: str
     actuators: List[Actuator]
     sensors: List[Sensor]
