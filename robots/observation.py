@@ -103,4 +103,4 @@ def layout_for(profile: RobotProfile, mass: Optional[float] = None) -> Observati
 
 
 # Masses from the models (MuJoCo's compiled totals), for when MuJoCo isn't installed.
-NOMINAL_MASS: Dict[str, float] = {"kestrel": 72.28, "morty": 54.2}
+NOMINAL_MASS: Dict[str, float] = {"kestrel": 73.12, "morty": 54.2}
