@@ -131,7 +131,7 @@
                     <inertial pos="0.025055 -2.4081e-07 -0.0019186" mass="0.1952" fullinertia="0.00025837 6.063e-05 0.00027622 1.3169e-10 8.8823e-06 8.5682e-11"/>
                     <geom name="left_toe_sole" type="box" pos="0.029 0 -0.004" size="0.021 0.065 0.015" rgba="0.16 0.18 0.2 1" friction="1.2 0.02 0.002" condim="3"/>
                     <geom name="l_toe_shell_g" type="box" pos="0.029 0 0.006" size="0.021 0.065 0.005" rgba="0.827 0.839 0.863 1" class="vis"/>
-                    <site name="left_toe" pos="0.02 0 -0.013" size="0.02" rgba="0 1 0.9 0.6"/>
+                    <site name="left_toe" type="box" pos="0.029 0 -0.012" size="0.021 0.065 0.02" rgba="0 1 0.9 0.6"/>
                   </body>
                 </body>
               </body>
@@ -192,7 +192,7 @@
                     <inertial pos="0.025055 -2.8008e-07 -0.0019186" mass="0.1952" fullinertia="0.00025837 6.063e-05 0.00027622 8.4185e-12 8.8823e-06 1.2563e-10"/>
                     <geom name="right_toe_sole" type="box" pos="0.029 0 -0.004" size="0.021 0.065 0.015" rgba="0.16 0.18 0.2 1" friction="1.2 0.02 0.002" condim="3"/>
                     <geom name="r_toe_shell_g" type="box" pos="0.029 0 0.006" size="0.021 0.065 0.005" rgba="0.827 0.839 0.863 1" class="vis"/>
-                    <site name="right_toe" pos="0.02 0 -0.013" size="0.02" rgba="0 1 0.9 0.6"/>
+                    <site name="right_toe" type="box" pos="0.029 0 -0.012" size="0.021 0.065 0.02" rgba="0 1 0.9 0.6"/>
                   </body>
                 </body>
               </body>
