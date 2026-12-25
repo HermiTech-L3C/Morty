@@ -43,7 +43,7 @@ class Actuator:
     ctrl_hi: float
     range_lo: float                 # rad (hinge) or m (slide)
     range_hi: float
-    group: str                      # "leg", "toe", "waist", "arm" or "hand"
+    group: str                      # "leg", "toe", "waist", "neck", "arm" or "hand"
     hardware: str = ""              # actuator part on the real robot, if known
 
     @property
@@ -175,7 +175,9 @@ def _group_of(joint: str) -> str:
         return "toe"
     if "waist" in j:
         return "waist"
-    if any(p in j for p in ("shoulder", "elbow", "wrist")):
+    if "neck" in j:
+        return "neck"
+    if any(p in j for p in ("shrug", "shoulder", "elbow", "wrist")):
         return "arm"
     return "leg"
 

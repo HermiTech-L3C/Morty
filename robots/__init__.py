@@ -29,6 +29,11 @@ KESTREL_HARDWARE: Dict[str, str] = {
     "shoulder_x": "RobStride RS04",
     "hip_z": "RobStride RS03",
     "waist": "RobStride RS03",
+    "shrug": "RobStride RS03 (collarbone)",
+    "waist_y": "RobStride RS03 (crank and push rod, about 1.8:1)",
+    "neck_z": "Dynamixel XM540-W270-T",
+    "neck_y": "Dynamixel XM430-W350-T",
+    "wrist": "Dynamixel XM430-W350-T",
     "ankle": "2x RobStride RS03 (two-rod parallel linkage)",
     "shoulder_z": "RobStride RS06",
     "elbow": "RobStride RS06",
@@ -47,8 +52,9 @@ MORTY_HARDWARE: Dict[str, str] = {
 _SPECS = {
     "kestrel": dict(
         hardware=KESTREL_HARDWARE,
-        summary=("Full-size biped from the 3D Builds CAD model: 1.67 m, 67.2 kg, 35 torque-"
-                 "controlled actuators (RobStride RS03/RS04/RS06), five-finger hands on tendon "
+        summary=("Full-size biped from the 3D Builds CAD model: 1.75 m, 72.3 kg, 44 torque-"
+                 "controlled actuators (RobStride RS03/RS04/RS06, Dynamixel at the neck and wrists), "
+                 "a leaning waist, collarbone shrugs, five-finger hands on tendon "
                  "drives and an air-driven toe on each foot. Printed in pieces that fit a "
                  "220 x 220 x 250 mm bed."),
         notes={

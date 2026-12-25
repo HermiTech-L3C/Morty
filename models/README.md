@@ -6,7 +6,7 @@ the FPGA governors and `docs/robots.md` from them, and the tests check all of it
 
 | File | Robot | Source |
 |---|---|---|
-| `kestrel.xml` | Kestrel: 35 actuators, 67.19 kg, 1.67 m | generated from the 3D Builds CAD model (every part's geometry and mass), as of the arm-clearance revision: RS04 shoulders, restyled shells, double-supported hips and knees, air-driven toes, arms hanging 3° out |
+| `kestrel.xml` | Kestrel: 44 actuators, 72.28 kg, 1.75 m | generated from the 3D Builds CAD model (every part's geometry and mass), as of the arm-clearance revision: RS04 shoulders, restyled shells, double-supported hips and knees, air-driven toes, arms hanging 3° out |
 | `morty.xml` | Morty: 18 actuators, 54.2 kg | the Morty model used by .RAV IDE and Tulpa-vane |
 
 Both use one frame (x forward, y left, z up), torque motors in N·m (N for Morty's gripper

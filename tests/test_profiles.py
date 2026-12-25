@@ -12,9 +12,9 @@ def test_both_robots_available_kestrel_first():
 
 def test_kestrel_profile():
     k = robots.load("kestrel")
-    assert k.n_actuators == 35
-    assert {g: len(k.group(g)) for g in ("leg", "toe", "waist", "arm", "hand")} == \
-        {"leg": 12, "toe": 2, "waist": 1, "arm": 8, "hand": 12}
+    assert k.n_actuators == 44
+    assert {g: len(k.group(g)) for g in ("leg", "toe", "waist", "neck", "arm", "hand")} == \
+        {"leg": 12, "toe": 2, "waist": 2, "neck": 2, "arm": 14, "hand": 12}
     assert k.stand_height == pytest.approx(0.9771)
     assert k.index("left_knee") == 3
     toe = k.actuators[k.index("left_toe")]

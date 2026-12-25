@@ -8,7 +8,7 @@ what the FPGA torque governor lets through:
 
 Every width comes from the robot profile (robots/), so one script serves both robots:
 
-    python tpu.py --robot kestrel                   # 91 observations in, 35 torques out
+    python tpu.py --robot kestrel                   # 118 observations in, 44 torques out
     python tpu.py --robot morty --fpga /dev/ttyUSB0 # 60 in, 18 out, real FPGA governor
 
 Without --fpga the bit-exact software governor (robots.mgp.GovernorModel) does the clamping.
@@ -116,7 +116,7 @@ if tf is not None:
         """Actor-critic agent; the actor sees the observation and Dreamer's goals side by side.
 
         The first version added goals to the state, which only worked while both were 60 wide;
-        Kestrel's 91 observations drive 35 actuators, so the two are concatenated instead.
+        Kestrel's 118 observations drive 44 actuators, so the two are concatenated instead.
         The critic is Q(s, a), so the actor's loss reaches the actor's weights.
         """
 

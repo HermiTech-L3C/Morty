@@ -9,7 +9,7 @@ widened from Morty's 18 actuators to any robot profile:
     flags: bit0 CRC error, bit1 torque clamped, bit2 slew limited, bit3 watchdog tripped
 
 Morty (N = 18): 39-byte commands and 40-byte responses, byte-for-byte the Tulpa port's.
-Kestrel (N = 35): 73-byte commands and 74-byte responses.
+Kestrel (N = 44): 91-byte commands and 92-byte responses.
 
 CRC-8 is polynomial 0x07, initial value 0, over every byte after the sync byte.
 :class:`GovernorModel` is the bit-exact reference for ``fpga/governor.v``; the tests run
