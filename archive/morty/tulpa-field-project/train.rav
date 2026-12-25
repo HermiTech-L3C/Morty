@@ -1,0 +1,98 @@
+# Train Morty's residual policy with PPO.
+#
+#     python -m tulpa_bridge run workspace/morty/train.rav --model models/morty.xml -- 40 [walk] [resume]
+#
+#   push (default)  each episode: stand, take one random shove (60–190 N for 0.2 s, any
+#                   direction, at a random moment), survive up to 4 s
+#   walk            each episode: walk 8 steps with std/walker and take one gentler shove
+#                   (20–80 N) somewhere along the way; reward also pays for staying on the plan
+#
+# The policy only adds joint offsets on top of the model-based controllers, so it starts from a
+# robot that already stands (and walks) and learns to widen the recoverable region. Weights are
+# saved to weights/morty.*.nn after every update; then run `main.rav … policy` to use them.
+
+import "lib/robot"
+import "lib/balance"
+import "lib/gait"
+import "lib/policy"
+
+const DT = 0.01
+const SUBSTEPS = 5
+let updates = if len(ARGS) > 0 and ARGS[0].is_digit() { int(ARGS[0]) } else { 20 }
+let resume = "resume" in ARGS
+let walking = "walk" in ARGS
+let episode_s = if walking { 7.5 } else { 4.0 }
+
+nn::seed(2026)
+let sim = cosim::connect()
+let info = sim.info()
+let body = robot.Body(info: info)
+let ctl = balance.Balance()
+let walk = gait.WalkController(body: body)
+let pol = policy.ResidualPolicy(horizon: 1024)
+if resume { try { pol.load("weights/morty"); print("resumed from weights/morty") } catch e { print("no weights to resume") } }
+
+let o = sim.reset("stand")
+body.capture_reference(o)
+let ep = 0
+let ep_return = 0.0
+let ep_len = 0
+let returns = []
+let lengths = []
+let best = -1e9
+
+fn new_episode() {
+    o = sim.reset("stand")
+    ep += 1
+    if walking { walk.start(robot.sense(body, o), 8) }
+    let ang = nn::uniform() * TAU
+    let mag = if walking { 20 + nn::uniform() * 60 } else { 60 + nn::uniform() * 130 }
+    let at = if walking { 1.5 + nn::uniform() * 4.0 } else { 0.5 + nn::uniform() * 1.5 }
+    {at: at, force: [mag * cos(ang), mag * sin(ang), 0.0], until: nil}
+}
+
+let push = new_episode()
+for u in 0..updates {
+    while not pol.agent.buffer.full() {
+        let s = robot.sense(body, o)
+        if push.until == nil and s.t >= push.at { sim.apply_force("pelvis", push.force); push.until = s.t + 0.2 }
+        if push.until != nil and s.t >= push.until { sim.apply_force("pelvis", [0.0, 0.0, 0.0]); push.until = 1e9 }
+        let phase = if walking { walk.phase() } else { 0.0 }
+        let nobs = pol.normalize(robot.observation(body, s, phase))
+        let step = pol.act(nobs)
+        let cmd = nil
+        let track = 0.0
+        if walking and walk.walking() {
+            let tg = walk.targets(s)
+            cmd = walk.torques(s, tg.q, step.residual)
+            track = sqrt((s.com[0] - tg.ref.com[0]) ** 2 + (s.com[1] - tg.ref.com[1]) ** 2)
+        } else {
+            cmd = ctl.torques(body, s, step.residual, 0.0)
+        }
+        o = sim.step(cmd, SUBSTEPS)
+        let s2 = robot.sense(body, o)
+        let r = policy.reward(s2, cmd, step.residual) - 5.0 * track
+        let done = s2.fallen or s2.t >= episode_s
+        pol.agent.buffer.add(nobs, step, r, s2.fallen)
+        ep_return += r; ep_len += 1
+        if done {
+            returns.push(ep_return); lengths.push(ep_len)
+            tlm::plot("episode_return", ep_return, ep)
+            ep_return = 0.0; ep_len = 0
+            push = new_episode()
+        }
+    }
+    let s_last = robot.sense(body, o)
+    let last = pol.normalize(robot.observation(body, s_last, if walking { walk.phase() } else { 0.0 }), false)
+    let st = pol.agent.update(last)
+    let k = min(10, len(returns))
+    let avg = if k > 0 { returns[len(returns) - k..len(returns)].sum() / k } else { 0.0 }
+    let alen = if k > 0 { lengths[len(lengths) - k..len(lengths)].sum() / k * DT } else { 0.0 }
+    print(f"update {u + 1:3}/{updates}  episodes {ep:4}  return(avg10) {avg:7.1f}  survival {alen:4.2f} s  pi {st.pi_loss:+.3f}  v {st.v_loss:.3f}  kl {st.approx_kl:+.4f}  log_std {st.log_std:+.2f}")
+    tlm::plot("avg_return", avg, u)
+    tlm::plot("survival_s", alen, u)
+    pol.save("weights/morty")
+    if avg > best { best = avg; pol.save("weights/morty_best") }
+}
+print(f"saved weights/morty.policy.nn (best avg return {best:.1f})")
+sim.close()

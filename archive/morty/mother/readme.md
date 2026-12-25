@@ -2,7 +2,7 @@
 
 > This folder is Morty's mainboard. Kestrel, Morty's full-size successor, runs the same control
 > stack (`tpu.py`, `rosnode.py`, the FPGA torque governor in `../fpga/`) on an NVIDIA Jetson AGX
-> Thor with RobStride actuators on CAN; see [docs/robots.md](../docs/robots.md). On this board the
+> Thor with RobStride actuators on CAN; see [docs/robots.md](../../../docs/robots.md). On this board the
 > Zynq is where the MGP torque governor (`../fpga/governor_morty.v`) runs, between the i.MX 8M and the
 > DRV8432 motor drivers.
 
@@ -21,7 +21,7 @@ This README provides a comprehensive guide to the project's design, focusing on 
 
 ## Conceptual Representation
 
-![mortDiagram](../Images/MortBoard%20-%20for%20Paris%20Cookie%20Tin.png)
+![mortDiagram](../images/mortboard-cookie-tin.png)
 
 ## Power Distribution
 

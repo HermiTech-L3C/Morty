@@ -18,7 +18,7 @@ def test_generated_governors_are_up_to_date():
 
 
 @needs_iverilog
-@pytest.mark.parametrize("name", ["kestrel", "morty"])
+@pytest.mark.parametrize("name", ["kestrel"])
 def test_governor_rtl_matches_python_model(name, tmp_path):
     n = robots.load(name).n_actuators
     stim, rsp, vvp = tmp_path / "stim.hex", tmp_path / "rsp.hex", tmp_path / "tb.vvp"
@@ -46,7 +46,6 @@ def test_top_level_demo_receives_bytes(tmp_path):
 
 @pytest.mark.skipif(not shutil.which("yosys"), reason="needs Yosys")
 @pytest.mark.parametrize("top,files", [
-    ("governor_morty", ["uart_rx.v", "uart_tx.v", "governor.v", "governor_morty.v"]),
     ("governor_kestrel", ["uart_rx.v", "uart_tx.v", "governor.v", "governor_kestrel.v"]),
     ("top_level", ["uart_rx.v", "uart_tx.v", "uart_comm.v", "cpu.v", "fpga.v", "top_L.v"]),
 ])

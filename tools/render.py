@@ -1,6 +1,6 @@
-"""Render Kestrel and Morty in their 'stand' pose for the README (needs MuJoCo with EGL or OSMesa).
+"""Render Kestrel, drawn from its CAD part meshes, in its 'stand' pose (needs MuJoCo with EGL or OSMesa).
 
-    MUJOCO_GL=egl python -m tools.render              # writes Images/kestrel-and-morty.png
+    MUJOCO_GL=egl python -m tools.render              # writes docs/images/kestrel/sim-stand.png
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import numpy as np
 
 import robots
 
-OUT = os.path.join(robots.profile.REPO_ROOT, "Images", "kestrel-and-morty.png")
+OUT = os.path.join(robots.profile.REPO_ROOT, "docs", "images", "kestrel", "sim-stand.png")
 
 
 def render(name: str, width: int = 640, height: int = 720, azimuth: float = 150.0):
@@ -38,7 +38,7 @@ def main(argv=None) -> int:
     ap.add_argument("--out", default=OUT)
     a = ap.parse_args(argv)
     from PIL import Image
-    images = [render(n) for n in ("kestrel", "morty")]
+    images = [render("kestrel", azimuth=a) for a in (35.0, 90.0, 145.0)]
     Image.fromarray(np.concatenate(images, axis=1)).save(a.out, optimize=True)
     print(f"wrote {a.out}")
     return 0

@@ -3,7 +3,7 @@ import math
 import pytest
 
 import robots
-from mother.Software_Firmware.rosnode import StateAssembler
+from ros.rosnode import StateAssembler
 
 
 def test_joints_are_matched_by_name():
@@ -25,7 +25,7 @@ def test_joints_are_matched_by_name():
 
 
 def test_imu_roll_pitch():
-    s = StateAssembler(robots.load("morty"), 54.2)
+    s = StateAssembler(robots.load("kestrel"), 73.12)
     half = math.radians(10) / 2
     s.update_imu((math.sin(half), 0.0, 0.0, math.cos(half)), (0.5, -0.5, 0.0))
     assert s.roll == pytest.approx(math.radians(10)) and s.pitch == pytest.approx(0.0)

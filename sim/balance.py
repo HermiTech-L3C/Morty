@@ -1,10 +1,9 @@
-"""Capture-point standing balance for Kestrel and Morty, on MuJoCo.
+"""Capture-point standing balance for Kestrel, on MuJoCo.
 
-A Python port of the Tulpa controllers in .RAV IDE (``workspace/kestrel/lib/kestrel.rav`` and
-``workspace/morty/lib/{robot,balance}.rav``), so this repository can run, test and record both
-robots without the IDE:
+A Python port of the Tulpa controller in .RAV IDE (``workspace/kestrel/lib/kestrel.rav``), so
+this repository can run, test and record Kestrel without the IDE:
 
-    joint PD round the 'stand' pose, plus (Kestrel) gravity and Coriolis compensation,
+    joint PD round the 'stand' pose, plus gravity and Coriolis compensation,
     steered by the capture point: ankle pitch and roll, and hip roll in the frontal plane.
 
 It only stands. Stepping to catch a larger shove is the next controller.
@@ -43,8 +42,6 @@ class BalanceConfig:
 CONFIGS: Dict[str, BalanceConfig] = {
     # 250 Hz, light gains plus gravity compensation (kestrel.rav).
     "kestrel": BalanceConfig(0.004, 0.13, 0.065, 0.04, 3.0, -4.0, 3.0, True, heel_front=0.112),
-    # 100 Hz, stiff gains, no compensation (Morty's balance.rav).
-    "morty": BalanceConfig(0.01, 0.11, 0.06, 0.03, 4.0, -5.0, 2.0, False),
 }
 
 
@@ -73,7 +70,7 @@ def gains(robot: str, joint: str) -> Tuple[float, float]:
         if "wrist" in j:
             return 3.0, 0.05
         return 400.0, 15.0
-    # Morty
+    # any other robot (Morty's gains, from its archived balance.rav)
     if "grip" in j:
         return 20.0, 1.0
     if "shoulder" in j or "elbow" in j:

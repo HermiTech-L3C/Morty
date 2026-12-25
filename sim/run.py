@@ -1,9 +1,9 @@
-"""Run Kestrel or Morty standing under shoves in MuJoCo, headless.
+"""Run Kestrel standing under shoves in MuJoCo, headless.
 
-    python -m sim.run --robot kestrel --seconds 15            # 70% of Morty's shoves
-    python -m sim.run --robot kestrel --seconds 15 --strong   # Morty's full shoves
-    python -m sim.run --robot morty --seconds 15 --hard       # Morty plus two harder shoves
-    python -m sim.run --robot morty --governor                # torques pass through the MGP governor
+    python -m sim.run --seconds 15            # 70% of the full-size shoves
+    python -m sim.run --seconds 15 --strong   # the full-size shoves (90, 130, 100 N)
+    python -m sim.run --seconds 15 --hard     # plus two harder shoves, past the standing controller
+    python -m sim.run --governor              # torques pass through the MGP governor
     python -m sim.run --robot kestrel --record obs.npy        # save observations for tpu.py training
 
 The same scenarios as the Tulpa runs in .RAV IDE. Prints falls and the worst capture-point
@@ -26,16 +26,16 @@ from robots.observation import layout_for
 from sim.balance import Balance
 
 # [time s, force N (x, y, z), duration s] on the pelvis
-MORTY_PUSHES = [(2.0, (90.0, 0.0, 0.0), 0.2), (4.5, (0.0, -130.0, 0.0), 0.2),
+FULL_PUSHES = [(2.0, (90.0, 0.0, 0.0), 0.2), (4.5, (0.0, -130.0, 0.0), 0.2),
                 (7.0, (-80.0, 60.0, 0.0), 0.2)]
 HARD_EXTRA = [(10.0, (150.0, 0.0, 0.0), 0.2), (13.0, (0.0, 220.0, 0.0), 0.2)]
 
 
 def pushes_for(robot: str, strong: bool = False, hard: bool = False) -> List[Tuple]:
     if robot == "kestrel" and not strong:
-        base = [(t, tuple(0.7 * f for f in force), dur) for t, force, dur in MORTY_PUSHES]
+        base = [(t, tuple(0.7 * f for f in force), dur) for t, force, dur in FULL_PUSHES]
     else:
-        base = list(MORTY_PUSHES)
+        base = list(FULL_PUSHES)
     return base + (HARD_EXTRA if hard else [])
 
 
@@ -145,7 +145,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--robot", default=robots.DEFAULT_ROBOT, choices=robots.available())
     ap.add_argument("--seconds", type=float, default=15.0)
-    ap.add_argument("--strong", action="store_true", help="Kestrel: Morty's full-size shoves")
+    ap.add_argument("--strong", action="store_true", help="the full-size shoves (90, 130, 100 N)")
     ap.add_argument("--hard", action="store_true", help="add two shoves beyond the baseline's limits")
     ap.add_argument("--governor", action="store_true", help="pass torques through the MGP governor model")
     ap.add_argument("--no-grasp", action="store_true", help="Kestrel: keep the hands open")

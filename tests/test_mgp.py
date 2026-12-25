@@ -1,3 +1,4 @@
+import os
 import pytest
 
 import robots
@@ -11,19 +12,20 @@ def test_crc8_check_value():
 
 
 def test_packet_sizes():
-    assert (Mgp(robots.load("morty")).cmd_len, Mgp(robots.load("morty")).rsp_len) == (39, 40)
     assert (Mgp(robots.load("kestrel")).cmd_len, Mgp(robots.load("kestrel")).rsp_len) == (91, 92)
 
 
-def test_morty_limits_match_tulpa_port():
-    """The same limit table as workspace/morty/fpga/protocol.rav in .RAV IDE."""
-    m = Mgp(robots.load("morty"))
+def test_archived_morty_limits_still_match_its_tulpa_port():
+    """Morty's archived model gives the same limit table as its archived fpga/protocol.rav."""
+    path = os.path.join(robots.profile.REPO_ROOT, "archive", "morty", "models", "morty.xml")
+    m = Mgp(robots.load_profile(path))
     tulpa = [15000, 20000, 25000, 12000, 8000, 15000, 20000, 25000, 12000, 8000,
              6000, 6000, 4000, 6000, 6000, 4000, 3000, 3000]
+    assert (m.cmd_len, m.rsp_len) == (39, 40)
     assert m.hi == tulpa and m.lo == [-v for v in tulpa] and m.slew == tulpa
 
 
-@pytest.mark.parametrize("name", ["kestrel", "morty"])
+@pytest.mark.parametrize("name", ["kestrel"])
 def test_command_round_trip(name):
     m = Mgp(robots.load(name))
     t = [0.01 * i - 0.1 for i in range(m.n)]
@@ -63,4 +65,4 @@ def test_governor_clamps_slews_and_trips():
 
 def test_wrong_width_is_refused():
     with pytest.raises(ValueError):
-        Mgp(robots.load("morty")).encode_command(0, [0.0] * 35)
+        Mgp(robots.load("kestrel")).encode_command(0, [0.0] * 35)
