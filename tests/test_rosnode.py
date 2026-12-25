@@ -8,7 +8,7 @@ from mother.Software_Firmware.rosnode import StateAssembler
 
 def test_joints_are_matched_by_name():
     p = robots.load("kestrel")
-    s = StateAssembler(p, 72.28)
+    s = StateAssembler(p, 73.12)
     body = [a.joint for a in p.body_actuators]
     # publish in reverse order with an unknown joint mixed in
     names = list(reversed(body)) + ["camera_tilt"]

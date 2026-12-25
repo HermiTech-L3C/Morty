@@ -13,7 +13,7 @@ def test_morty_keeps_the_original_60_inputs():
 
 
 def test_kestrel_layout():
-    lay = layout_for(robots.load("kestrel"), 72.28)
+    lay = layout_for(robots.load("kestrel"), 73.12)
     assert lay.dim == 118 and len(set(lay.names())) == 118
 
 

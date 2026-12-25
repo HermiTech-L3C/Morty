@@ -6,7 +6,7 @@ ___
 
 HermiTech's biped control stack, for two robots that share one codebase:
 
-- **Kestrel**, the full-size successor (default): 1.75 m, 72.3 kg, 44 torque-controlled actuators
+- **Kestrel**, the full-size successor (default): 1.75 m, 73.1 kg, 44 torque-controlled actuators
   (RobStride RS03 / RS04 / RS06, Dynamixel at the neck and wrists), a leaning waist, collarbone shrugs, five-finger hands on tendon drives and an air-driven toe on
   each foot, made from the 3D Builds CAD model and printed in pieces that fit a 220 x 220 x 250 mm bed.
 - **Morty**, the original: 16 body joints and two gripper slides, about 54 kg, run by the
@@ -22,7 +22,7 @@ observations and 18 torques for Morty, 118 and 42 for Kestrel) comes from the ro
 | | Kestrel | Morty |
 |---|---|---|
 | Actuators | 44 | 18 |
-| Mass (model) | 72.3 kg | 54.2 kg |
+| Mass (model) | 73.1 kg | 54.2 kg |
 | Observation width | 118 | 60 |
 | Compute | NVIDIA Jetson AGX Thor | NXP i.MX 8M Mini + Xilinx Zynq UltraScale+ + Coral Edge TPU |
 | Hands | five fingers, six tendon drives per forearm | one-axis slide grippers |
