@@ -10,7 +10,7 @@ from robots.mgp import F_CRC
 
 def test_frames_survive_split_writes():
     a, b = socket.socketpair()
-    data = pack_frame(KIND_OBS, [0.5] * 91)
+    data = pack_frame(KIND_OBS, [0.5] * 112)
 
     def dribble():
         for i in range(0, len(data), 7):             # deliver 7 bytes at a time
@@ -18,9 +18,9 @@ def test_frames_survive_split_writes():
 
     t = threading.Thread(target=dribble)
     t.start()
-    kind, values = recv_frame(b, KIND_OBS, 91)
+    kind, values = recv_frame(b, KIND_OBS, 112)
     t.join()
-    assert kind == KIND_OBS and values == [0.5] * 91
+    assert kind == KIND_OBS and values == [0.5] * 112
     send_frame(a, KIND_TORQUE, [1.0, 2.0])
     with pytest.raises(ValueError):
         recv_frame(b, KIND_TORQUE, 35)

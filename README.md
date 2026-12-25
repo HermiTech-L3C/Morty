@@ -6,8 +6,8 @@ ___
 
 HermiTech's biped control stack, for two robots that share one codebase:
 
-- **Kestrel**, the full-size successor (default): 1.67 m, 67.2 kg, 35 torque-controlled actuators
-  (RobStride RS03 / RS04 / RS06), five-finger hands on tendon drives and an air-driven toe on
+- **Kestrel**, the full-size successor (default): 1.75 m, 69.2 kg, 42 torque-controlled actuators
+  (RobStride RS03 / RS04 / RS06, Dynamixel at the neck and wrists), a leaning waist, five-finger hands on tendon drives and an air-driven toe on
   each foot, made from the 3D Builds CAD model and printed in pieces that fit a 220 x 220 x 250 mm bed.
 - **Morty**, the original: 16 body joints and two gripper slides, about 54 kg, run by the
   i.MX 8M + Zynq mainboard in [`mother/`](mother/readme.md). Morty stays a supported robot, with the
@@ -16,17 +16,17 @@ HermiTech's biped control stack, for two robots that share one codebase:
 A Physics-Informed Neural Network (PINN), a Dreamer world model and a reinforcement-learning
 agent turn sensor readings into joint torques; ROS carries the sensors and commands, and an FPGA
 torque governor clamps every command before it reaches a motor. Every width in the stack (60
-observations and 18 torques for Morty, 91 and 35 for Kestrel) comes from the robot's model in
+observations and 18 torques for Morty, 112 and 42 for Kestrel) comes from the robot's model in
 [`models/`](models/README.md), so `--robot kestrel` or `--robot morty` is the only switch.
 
 | | Kestrel | Morty |
 |---|---|---|
-| Actuators | 35 | 18 |
-| Mass (model) | 67.2 kg | 54.2 kg |
-| Observation width | 91 | 60 |
+| Actuators | 42 | 18 |
+| Mass (model) | 69.2 kg | 54.2 kg |
+| Observation width | 112 | 60 |
 | Compute | NVIDIA Jetson AGX Thor | NXP i.MX 8M Mini + Xilinx Zynq UltraScale+ + Coral Edge TPU |
 | Hands | five fingers, six tendon drives per forearm | one-axis slide grippers |
-| Standing under shoves (sim) | no falls under Morty's full shoves, 7.3 cm worst margin | no falls, 5.7 cm worst margin |
+| Standing under shoves (sim) | no falls under Morty's full shoves, 7.9 cm worst margin | no falls, 5.7 cm worst margin |
 
 Every joint, range, torque limit and actuator part is listed in [docs/robots.md](docs/robots.md).
 
@@ -209,4 +209,4 @@ MPSoC, 4 GB LPDDR4, 128 GB eMMC, Bosch BNO080 IMU, Intel 9260NGW Wi-Fi/Bluetooth
 Edge TPU, TI DRV8432 motor drivers and a TI TPS65988 / ADP5054 power tree, about 32 W in all.
 The netlist, BOM, power budget, decoupling scheme and OS and boot plans are in
 [`mother/`](mother/readme.md). Kestrel runs the same control stack on a Jetson AGX Thor, with the
-governor's limits generated for its 35 actuators.
+governor's limits generated for its 42 actuators.

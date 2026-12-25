@@ -12,7 +12,7 @@ def test_crc8_check_value():
 
 def test_packet_sizes():
     assert (Mgp(robots.load("morty")).cmd_len, Mgp(robots.load("morty")).rsp_len) == (39, 40)
-    assert (Mgp(robots.load("kestrel")).cmd_len, Mgp(robots.load("kestrel")).rsp_len) == (73, 74)
+    assert (Mgp(robots.load("kestrel")).cmd_len, Mgp(robots.load("kestrel")).rsp_len) == (87, 88)
 
 
 def test_morty_limits_match_tulpa_port():

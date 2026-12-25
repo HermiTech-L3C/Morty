@@ -60,6 +60,11 @@ def gains(robot: str, joint: str) -> Tuple[float, float]:
             return 300.0, 12.0
         if "toe" in j:
             return 8.0, 0.1
+        # neck and wrists: small Dynamixel servos turning light links
+        if "neck" in j:
+            return 8.0, 0.2
+        if "wrist" in j:
+            return 3.0, 0.05
         return 400.0, 15.0
     # Morty
     if "grip" in j:

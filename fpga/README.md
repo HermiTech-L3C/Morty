@@ -21,7 +21,7 @@ uart_rx ─► packet parser ─► clamp + slew limit (one joint per clock) ─
 | File | What it is |
 |---|---|
 | `governor.v` | The governor core, sized by `N` and per-joint `LIMIT_LO` / `LIMIT_HI` / `SLEW` parameters |
-| `governor_kestrel.v` | Generated wrapper for Kestrel: 35 actuators, 73-byte commands |
+| `governor_kestrel.v` | Generated wrapper for Kestrel: 42 actuators, 87-byte commands |
 | `governor_morty.v` | Generated wrapper for Morty: 18 actuators, 39-byte commands |
 | `uart_rx.v`, `uart_tx.v` | 8N1 UART: two-flop synchroniser, mid-bit sampling, glitch rejection |
 | `sim/governor_tb.v` | Plays MGP packets from a file and records the responses |
