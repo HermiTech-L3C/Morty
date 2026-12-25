@@ -32,6 +32,7 @@ from the CAD.
 | Hands | Five fingers, six tendon drives per forearm |
 | Compute | NVIDIA Jetson AGX Thor |
 | Observation width | 118 |
+| Walking (sim, Tulpa-vane) | 0.3 to 0.45 m/s; stays up through every 100 N shove tested in mid-stride |
 | Standing under shoves (sim) | No falls under the full-size shoves, 8.0 cm worst capture-point margin |
 
 <table>
@@ -60,6 +61,25 @@ from the CAD.
 
 Every joint, range, torque limit and actuator part is listed in [docs/robots.md](docs/robots.md),
 generated from [`models/`](models/README.md).
+
+## Walking
+
+<p align="center">
+  <img src="docs/images/kestrel/walking.jpg" alt="Kestrel walking, stepping out of a 160 N shove, and bracing for a 450 N one" width="720">
+</p>
+
+Kestrel walks and keeps his balance while he is being pushed. The controller is written in Tulpa
+and runs in Tulpa-vane, HermiTech's physics engine, and in Tulpa Field on a phone. Every 4 ms it
+works out where his next foot has to land and re-plans the step in flight. When no step can save
+him he puts his arms out, softens his knees and keeps his head up. This repository's own Python
+simulator still runs the standing controller below.
+
+| Shove, 0.2 s, while walking at 0.3 m/s | 100 N | 120 N | 150 N | 180 N | 210 N |
+|---|---|---|---|---|---|
+| Stays up (16 directions, 4 moments of the stride) | 100% | 96% | 85% | 51% | 12% |
+
+How the walk's loads compare with the CAD stress tests, and what to change in the body before
+trying shoves on hardware, is in [docs/loads.md](docs/loads.md).
 
 ## Where Morty went
 
@@ -125,6 +145,7 @@ sensors ──ROS──► ros/rosnode.py ──observation frame──► tpu.p
 | `tools/` | Generators (FPGA limits, docs tables, renders) and test stimulus |
 | `tests/` | pytest suite: profiles, protocol, ROS bridge, server, simulator, RTL |
 | `docs/robots.md` | Generated table of Kestrel's joints and parts |
+| `docs/loads.md` | The walk's loads against the stress tests, and the body changes they call for |
 | `docs/images/` | Kestrel's CAD views and sim pictures, and the FPGA diagram |
 | `archive/morty/` | Morty, kept as he was: model, mainboard, FPGA wrapper, images, app projects |
 
@@ -152,7 +173,7 @@ python -m sim.run --record obs.npy        # save observations for training
 
 The controller is a Python port of the Tulpa controllers in .RAV IDE: joint PD round the standing
 pose plus gravity compensation, steered by the capture point through the ankles and
-hips. It stands; stepping to catch a larger shove is the next controller.
+hips. It stands. The controller that steps and walks is the Tulpa one under [Walking](#walking).
 
 ### Check the FPGA governor
 
