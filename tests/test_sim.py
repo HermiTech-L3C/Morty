@@ -26,3 +26,22 @@ def test_through_the_governor(name):
 def test_recorded_observations_have_the_layout_width():
     r = run("kestrel", 1.0, record=True, log=quiet)
     assert r.observations.shape == (250, 118)
+
+
+def test_kestrel_support_ends_at_the_rear_sole_with_both_toes_lifted():
+    import mujoco
+    import robots
+    from sim.balance import Balance
+    p = robots.load("kestrel")
+    m = mujoco.MjModel.from_xml_path(p.model_path)
+    d = mujoco.MjData(m)
+    mujoco.mj_resetDataKeyframe(m, d, 0)
+    ctl = Balance(p, m)
+    mujoco.mj_forward(m, d)
+    flat = ctl.sense(d).margin
+    for side in ("left", "right"):                   # bend both toes up, off the ground
+        d.qpos[m.jnt_qposadr[m.joint(f"{side}_toe").id]] = -0.3
+    d.qpos[2] += 0.05
+    mujoco.mj_forward(m, d)
+    lifted = ctl.sense(d).margin
+    assert lifted < flat                             # the box no longer reaches the toe tips

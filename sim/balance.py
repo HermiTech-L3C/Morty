@@ -34,11 +34,15 @@ class BalanceConfig:
     gravity_comp: bool
     max_offset: float = 0.35        # rad, clamp on any balance correction
     contact_n: float = 5.0          # N before a foot counts as loaded
+    # Kestrel's hinged toes: with both toes bent up past toe_lifted (rad) and unloaded, the
+    # support box ends at the front of the rear sole (heel_front, m ahead of the ankle).
+    heel_front: Optional[float] = None
+    toe_lifted: float = -0.09
 
 
 CONFIGS: Dict[str, BalanceConfig] = {
     # 250 Hz, light gains plus gravity compensation (kestrel.rav).
-    "kestrel": BalanceConfig(0.004, 0.13, 0.065, 0.04, 3.0, -4.0, 3.0, True),
+    "kestrel": BalanceConfig(0.004, 0.13, 0.065, 0.04, 3.0, -4.0, 3.0, True, heel_front=0.112),
     # 100 Hz, stiff gains, no compensation (Morty's balance.rav).
     "morty": BalanceConfig(0.01, 0.11, 0.06, 0.03, 4.0, -5.0, 2.0, False),
 }
@@ -137,6 +141,8 @@ class Balance:
         body = lambda name: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)  # noqa: E731
         self.pelvis = body("pelvis")
         self.feet = (body("left_foot"), body("right_foot"))
+        self._toes = tuple(self.names.index(f"{side}_toe") if f"{side}_toe" in self.names else None
+                           for side in ("left", "right"))
         self._sens = {s.name: s for s in profile.sensors}
 
     # ---------------------------------------------------------------- sensing
@@ -154,11 +160,18 @@ class Balance:
         com = d.subtree_com[self.pelvis].copy()
         com_vel = d.subtree_linvel[self.pelvis].copy()
         lf, rf = d.xpos[self.feet[0]], d.xpos[self.feet[1]]
-        centre = ((lf[0] + rf[0]) / 2 + c.foot_x_offset, (lf[1] + rf[1]) / 2)
+        sole_back = c.foot_x_offset - c.foot_half_len
+        sole_front = c.foot_x_offset + c.foot_half_len
+        if c.heel_front is not None and None not in self._toes:
+            toe_f = (float(self._s(d, "left_toe_touch")[0]), float(self._s(d, "right_toe_touch")[0]))
+            lifted = all(q[i] < c.toe_lifted and f < c.contact_n for i, f in zip(self._toes, toe_f))
+            if lifted:
+                sole_front = c.heel_front
+        centre = ((lf[0] + rf[0]) / 2 + (sole_front + sole_back) / 2, (lf[1] + rf[1]) / 2)
         z = max(0.3, com[2])
         w = math.sqrt(9.81 / z)
         xi = (com[0] + com_vel[0] / w, com[1] + com_vel[1] / w)
-        half_x = c.foot_half_len
+        half_x = (sole_front - sole_back) / 2
         half_y = abs(lf[1] - rf[1]) / 2 + c.foot_half_wid
         margin = min(half_x - abs(xi[0] - centre[0]), half_y - abs(xi[1] - centre[1]))
         fl = float(self._s(d, "left_toe_touch")[0] + self._s(d, "left_heel_touch")[0])
